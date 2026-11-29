@@ -421,6 +421,12 @@ impl<C: BeaconConfig> BrowserEngine<C> {
         self.engine.settings()
     }
 
+    /// A new receiver on the engine's event stream, for a task waiting on one answer (see
+    /// [`crate::source_page::load`]). The window's own receiver is taken once and pumped.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<EngineEvent> {
+        self.engine.subscribe_events()
+    }
+
     /// The renderer processes running, for the Processes tab. Empty unless pages render
     /// out of process.
     pub fn renderers(&self) -> Vec<crate::processes::RendererInfo> {
@@ -678,7 +684,7 @@ mod tests {
         let path = dir.join("cookies.db");
         let zone = ZoneId::new();
         let url = url::Url::parse("https://example.org/").unwrap();
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = http::HeaderMap::new();
         headers.append("set-cookie", "session=1; Max-Age=3600".parse().unwrap());
 
         let store: CookieStoreHandle = SqliteCookieStore::open(path.clone(), None).unwrap().into();

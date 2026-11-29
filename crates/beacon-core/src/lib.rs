@@ -18,7 +18,6 @@ pub mod engine;
 pub mod error_page;
 pub mod event;
 pub mod export;
-pub mod fetch;
 pub mod isolation;
 pub mod locale;
 pub mod not_found_page;

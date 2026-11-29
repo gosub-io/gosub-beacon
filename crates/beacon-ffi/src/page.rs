@@ -174,9 +174,8 @@ pub unsafe extern "C" fn beacon_picker_close(browser: *mut BeaconBrowser, tab: u
 /// work from [`crate::beacon_open_tab`] and [`crate::beacon_navigate`] too, so a typed
 /// address behaves the same as the menu item.
 ///
-/// The bytes come from a one-shot fetch outside the engine, which carries no cookies and
-/// shares no cache with it: the source of a page behind a login is the logged-out HTML.
-/// That is a stopgap in `beacon_core::fetch` and not a property of this call.
+/// The engine fetches the bytes as the user's own navigation to the page would, with the
+/// zone's cookies and cache, so the source of a page behind a login is the logged-in HTML.
 ///
 /// # Safety
 /// `browser` must be a live handle from [`crate::beacon_new`].

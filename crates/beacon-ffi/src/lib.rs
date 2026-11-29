@@ -664,6 +664,12 @@ impl BeaconBrowser {
     /// tab, a restarted worker -- so `view-source:` typed into the address bar and
     /// `beacon_view_source` cannot end up meaning different things.
     fn load(&mut self, tab_id: TabId, address: &str) {
+        self.load_reloading(tab_id, address, None);
+    }
+
+    /// [`load`](Self::load), where `reload` is `Some(ignore_cache)` when the user reloads the
+    /// tab. Only a source view uses it: a page the engine loaded is reloaded by the engine.
+    fn load_reloading(&mut self, tab_id: TabId, address: &str, reload: Option<bool>) {
         // Answering a question loads its page again, so one left open past here would
         // pull the tab back from wherever it is going now.
         self.questions.retain(|_, question| question.tab_id != tab_id);
@@ -671,7 +677,7 @@ impl BeaconBrowser {
             return;
         };
         match source_mode(&mode) {
-            Some(highlighted) => self.load_source(tab_id, url, highlighted),
+            Some(highlighted) => self.load_source(tab_id, url, highlighted, reload),
             None => {
                 {
                     let mut tabs = self.tabs.lock().unwrap();
@@ -688,10 +694,10 @@ impl BeaconBrowser {
 
     /// Show the source of `inner` in `tab_id`, highlighted or raw.
     ///
-    /// The engine cannot do this itself: it has no embedder-facing "fetch me this URL", so
-    /// the bytes are fetched beside it and the marked-up result is pushed in as a page.
-    /// `beacon_core::source_page` owns both halves, and the GTK shell renders the same one.
-    fn load_source(&mut self, tab_id: TabId, inner: url::Url, highlighted: bool) {
+    /// The engine fetches the bytes (with the zone's cookies) and the marked-up result is
+    /// pushed in as a page. `beacon_core::source_page` owns both halves, and the GTK shell
+    /// renders the same one. `reload` as for [`load_reloading`](Self::load_reloading).
+    fn load_source(&mut self, tab_id: TabId, inner: url::Url, highlighted: bool, reload: Option<bool>) {
         let prefix = if highlighted { "view-source:" } else { "raw:" };
         let display = url::Url::parse(&format!("{prefix}{inner}")).unwrap_or_else(|_| inner.clone());
 
@@ -708,11 +714,10 @@ impl BeaconBrowser {
         };
         let Some(handle) = handle else { return };
 
-        // Read the user agent here, on this thread: the settings store is not reachable
-        // from the spawned task.
-        let user_agent = self.engine.settings().get_string("net.user_agent");
+        // Subscribed here, before the fetch is sent, so its answer cannot go past unseen.
+        let events = self.engine.subscribe_events();
         runtime().spawn(async move {
-            let html = match beacon_core::source_page::load(&inner, highlighted, user_agent).await {
+            let html = match beacon_core::source_page::load(&inner, highlighted, reload, &handle, events).await {
                 Ok(html) => html,
                 // A source view that failed is a failed navigation like any other, and gets
                 // the same page rather than an empty tab.
@@ -1229,7 +1234,7 @@ pub unsafe extern "C" fn beacon_reload(browser: *mut BeaconBrowser, ignore_cache
     let address = active.and_then(|tab_id| b.tabs.lock().unwrap().get_tab(tab_id).map(|t| t.url().to_string()));
     if let (Some(tab_id), Some(address)) = (active, address) {
         if matches!(address.split(':').next(), Some("view-source" | "raw")) {
-            b.load(tab_id, &address);
+            b.load_reloading(tab_id, &address, Some(ignore_cache));
             return;
         }
     }

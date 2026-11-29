@@ -598,8 +598,7 @@ impl BrowserWindow {
 
         // The engine can't refetch a view-source: page (the shell built it); re-run the
         // source flow instead.
-        if matches!(url.scheme(), "view-source" | "raw") {
-            let _ = self.get_sender().send_blocking(Message::LoadUrl(tab_id, url.to_string()));
+        if self.reload_view_source(tab_id, &url, false) {
             return;
         }
 
@@ -626,11 +625,23 @@ impl BrowserWindow {
         if Self::is_shell_rendered(&url) {
             return;
         }
-        if matches!(url.scheme(), "view-source" | "raw") {
-            let _ = self.get_sender().send_blocking(Message::LoadUrl(tab_id, url.to_string()));
+        if self.reload_view_source(tab_id, &url, true) {
             return;
         }
         self.send_reload(tab_id, handle, true);
+    }
+
+    /// Fetch the source again if `url` is a `view-source:`/`raw:` address. False when it is
+    /// not one.
+    fn reload_view_source(&self, tab_id: TabId, url: &url::Url, ignore_cache: bool) -> bool {
+        let Ok((mode, inner)) = GosubAddressParser::parse(url.as_str()) else {
+            return false;
+        };
+        let Some(raw) = source_mode(&mode) else {
+            return false;
+        };
+        self.load_view_source(tab_id, &inner, raw, Some(ignore_cache));
+        true
     }
 
     /// Mark the tab loading and ask the engine for the page again.
@@ -2915,9 +2926,11 @@ impl BrowserWindow {
         }
     }
 
-    /// Show the source of `inner` in the tab: fetch it, build the line-numbered page
-    /// and push it via `LoadHtml`. `raw` skips highlighting (the `raw:` prefix).
-    fn load_view_source(&self, tab_id: TabId, inner: &url::Url, raw: bool) {
+    /// Show the source of `inner` in the tab: have the engine fetch it, build the
+    /// line-numbered page and push it via `LoadHtml`. `raw` skips highlighting (the `raw:`
+    /// prefix). `reload` is `Some(ignore_cache)` when the user reloads the tab, so the cache
+    /// does not answer with the copy already shown.
+    fn load_view_source(&self, tab_id: TabId, inner: &url::Url, raw: bool, reload: Option<bool>) {
         let prefix = if raw { "raw:" } else { "view-source:" };
         let display = url::Url::parse(&format!("{prefix}{inner}")).unwrap_or_else(|_| inner.clone());
 
@@ -2940,16 +2953,12 @@ impl BrowserWindow {
         };
         let sender = self.get_sender();
         let inner = inner.clone();
-        // Read the UA off the engine here, on the main thread: the settings store is not
-        // reachable from the spawned task.
-        let user_agent = self
-            .engine
-            .borrow()
-            .as_ref()
-            .map(|e| e.settings().get_string("net.user_agent"))
-            .unwrap_or_default();
+        // Subscribed here, before the fetch is sent, so its answer cannot go past unseen.
+        let Some(events) = self.engine.borrow().as_ref().map(|e| e.subscribe_events()) else {
+            return;
+        };
         runtime().spawn(async move {
-            match beacon_core::source_page::load(&inner, !raw, user_agent).await {
+            match beacon_core::source_page::load(&inner, !raw, reload, &handle, events).await {
                 Ok(html) => {
                     let _ = handle
                         .send(EngineTabCommand::LoadHtml {
@@ -4990,7 +4999,7 @@ impl BrowserWindow {
 
                 // `view-source:`/`raw:` addresses render the target's source in-tab.
                 if let Some(raw) = source_mode(&view_mode) {
-                    self.load_view_source(tab_id, &url, raw);
+                    self.load_view_source(tab_id, &url, raw, None);
                     return;
                 }
 
@@ -5123,7 +5132,7 @@ impl BrowserWindow {
         self.refresh_tabs();
 
         if let Some(raw) = source_mode(&render_mode) {
-            self.load_view_source(tab_id, &url, raw);
+            self.load_view_source(tab_id, &url, raw, None);
         } else if !shell {
             self.navigate_engine_tab(tab_id, url.as_str());
         }
