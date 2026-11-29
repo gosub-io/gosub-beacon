@@ -5844,10 +5844,9 @@ fn human_bytes(bytes: u64) -> String {
 /// A wall-clock time from a Unix millisecond stamp. The core stores the number and leaves
 /// the formatting to whoever is showing it.
 fn format_clock(timestamp_ms: u64) -> String {
-    use chrono::TimeZone;
-    match chrono::Local.timestamp_millis_opt(timestamp_ms as i64) {
-        chrono::LocalResult::Single(time) => time.format("%H:%M:%S%.3f").to_string(),
-        _ => "--:--:--".to_string(),
+    match jiff::Timestamp::from_millisecond(timestamp_ms as i64) {
+        Ok(time) => time.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M:%S%.3f").to_string(),
+        Err(_) => "--:--:--".to_string(),
     }
 }
 

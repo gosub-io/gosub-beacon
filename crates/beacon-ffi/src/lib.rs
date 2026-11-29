@@ -77,7 +77,7 @@ fn init_logging() {
             if self.enabled(record.metadata()) {
                 let _ = writeln!(std::io::stderr(), "beacon [{}] {}", record.level(), record.args());
                 if let Some(file) = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+                    let now = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S%.3f");
                     let _ = writeln!(file, "{now} [{}] {}", record.level(), record.args());
                 }
             }

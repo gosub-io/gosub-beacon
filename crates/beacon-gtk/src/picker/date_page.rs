@@ -8,14 +8,15 @@
 //!
 //! Coordinates are the design's, multiplied by the shell's scale on the way in.
 
-use chrono::{Datelike, Days, Months, NaiveDate};
 use gtk4::cairo::{Context, FontSlant, FontWeight};
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, DrawingArea, Fixed, GestureClick, Label, Orientation};
+use jiff::civil::{Date, ISOWeekDate, Weekday};
+use jiff::ToSpan;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::datetime::{PickerBounds, PickerValue};
+use super::datetime::{ymd, PickerBounds, PickerValue};
 use super::locale::{self, month_name};
 use super::shell::{font_size, Dark};
 use super::stepper::StepperField;
@@ -303,16 +304,11 @@ impl DatePage {
 
     fn step_month(&self, months: i32) {
         let (year, month) = self.shown.get();
-        let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        let Some(first) = ymd(year, month, 1) else {
             return;
         };
-        let moved = if months >= 0 {
-            first.checked_add_months(Months::new(months as u32))
-        } else {
-            first.checked_sub_months(Months::new((-months) as u32))
-        };
-        if let Some(moved) = moved {
-            self.shown.set((moved.year(), moved.month()));
+        if let Ok(moved) = first.checked_add(months.months()) {
+            self.shown.set((moved.year().into(), moved.month() as u32));
             self.refresh();
         }
     }
@@ -321,12 +317,7 @@ impl DatePage {
     fn shift_days(&self, days: i64) {
         let value = self.value.get();
         let Some(current) = value.date() else { return };
-        let moved = if days >= 0 {
-            current.checked_add_days(Days::new(days as u64))
-        } else {
-            current.checked_sub_days(Days::new((-days) as u64))
-        };
-        let Some(moved) = moved else { return };
+        let Ok(moved) = current.checked_add(days.days()) else { return };
         if !self.limits.borrow().allows(moved) {
             return;
         }
@@ -337,8 +328,11 @@ impl DatePage {
         let mut value = self.value.get();
         if self.weeks {
             let year = self.year_field.value().max(1);
-            let week = self.day_field.value().max(1) as u32;
-            let Some(monday) = NaiveDate::from_isoywd_opt(year, week, chrono::Weekday::Mon) else {
+            let week = self.day_field.value().max(1);
+            let (Ok(year), Ok(week)) = (i16::try_from(year), i8::try_from(week)) else {
+                return;
+            };
+            let Ok(monday) = ISOWeekDate::new(year, week, Weekday::Monday).map(ISOWeekDate::date) else {
                 return;
             };
             value = value.with_date(monday);
@@ -357,12 +351,12 @@ impl DatePage {
         let was_syncing = self.syncing.replace(true);
         if self.weeks {
             if let Some(date) = value.date() {
-                let week = date.iso_week();
+                let week = date.iso_week_date();
                 let monday = value.monday().unwrap_or(date);
-                let sunday = monday.checked_add_days(Days::new(6)).unwrap_or(monday);
+                let sunday = monday.checked_add(6.days()).unwrap_or(monday);
                 self.day_field.set_range(1, weeks_in_year(week.year()));
-                self.day_field.set_value(week.week() as i32);
-                self.year_field.set_value(week.year());
+                self.day_field.set_value(week.week().into());
+                self.year_field.set_value(week.year().into());
                 self.caption.set_text(&format!(
                     "Week {}, {} · {} – {}",
                     week.week(),
@@ -391,9 +385,9 @@ impl DatePage {
 
     /// The column the grid starts with: the locale's first day, except in a week picker,
     /// whose rows are ISO weeks and so run Monday to Sunday wherever it is used.
-    fn first_day(&self) -> chrono::Weekday {
+    fn first_day(&self) -> Weekday {
         if self.weeks {
-            chrono::Weekday::Mon
+            Weekday::Monday
         } else {
             locale::first_weekday()
         }
@@ -402,19 +396,19 @@ impl DatePage {
     /// Six rows of seven: the shown month's days plus the neighbours' that fill the grid.
     fn cells(&self) -> Vec<Cell42> {
         let (year, month) = self.shown.get();
-        let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        let Some(first) = ymd(year, month, 1) else {
             return Vec::new();
         };
-        let lead = u64::from((first.weekday().num_days_from_sunday() + 7 - self.first_day().num_days_from_sunday()) % 7);
-        let Some(start) = first.checked_sub_days(Days::new(lead)) else {
+        let lead = (first.weekday().to_sunday_zero_offset() + 7 - self.first_day().to_sunday_zero_offset()) % 7;
+        let Ok(start) = first.checked_sub(lead.days()) else {
             return Vec::new();
         };
-        (0..42)
+        (0..42i64)
             .filter_map(|i| {
-                let date = start.checked_add_days(Days::new(i))?;
+                let date = start.checked_add(i.days()).ok()?;
                 Some(Cell42 {
                     date,
-                    in_month: date.month() == month && date.year() == year,
+                    in_month: date.month() as u32 == month && i32::from(date.year()) == year,
                     col: (i % 7) as f64,
                     row: (i / 7) as f64,
                 })
@@ -440,7 +434,7 @@ impl DatePage {
         let mut day = self.first_day();
         for col in 0..7 {
             let name = locale::weekday_initials(day);
-            day = day.succ();
+            day = day.next();
             text_centered(
                 cr,
                 &name,
@@ -457,7 +451,7 @@ impl DatePage {
         if weeks {
             // A gutter of week numbers: its own tinted band and a rule between it and the
             // days, so it reads as an index to the rows rather than an eighth column.
-            let chosen = value.date().map(|date| (date.iso_week().year(), date.iso_week().week()));
+            let chosen = value.date().map(|date| (date.iso_week_date().year(), date.iso_week_date().week()));
             let top = s(WEEKDAY_Y - 18.0);
             let bottom = s(FIRST_ROW_CENTER + 5.0 * ROW_PITCH + 26.0);
             if dark {
@@ -476,7 +470,7 @@ impl DatePage {
                 let Some(first) = cells.iter().find(|cell| cell.row == f64::from(row)) else {
                     continue;
                 };
-                let week = first.date.iso_week();
+                let week = first.date.iso_week_date();
                 let y = s(FIRST_ROW_CENTER + f64::from(row) * ROW_PITCH);
                 let is_chosen = chosen == Some((week.year(), week.week()));
                 if is_chosen {
@@ -567,17 +561,15 @@ impl DatePage {
 }
 
 struct Cell42 {
-    date: NaiveDate,
+    date: Date,
     in_month: bool,
     col: f64,
     row: f64,
 }
 
 /// How many ISO weeks a week-year has: 52, or 53 when the year is long.
-fn weeks_in_year(year: i32) -> i32 {
-    NaiveDate::from_ymd_opt(year, 12, 28)
-        .map(|date| date.iso_week().week() as i32)
-        .unwrap_or(52)
+fn weeks_in_year(year: i16) -> i32 {
+    Date::new(year, 12, 28).map(|date| date.iso_week_date().week().into()).unwrap_or(52)
 }
 
 /// Centre a numeral on a point. Cairo's own text API is enough here: these are digits and

@@ -6,14 +6,15 @@
 //! only true for as long as it takes to read them.
 
 use beacon_core::event::PickerKind;
-use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, Timelike};
 use gtk4::cairo::Context;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, DrawingArea, Fixed, Label, Orientation};
+use jiff::civil::{Date, Weekday};
+use jiff::{ToSpan, Zoned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::datetime::{clock_string, PickerValue};
+use super::datetime::{clock_string, ymd, PickerValue};
 use super::locale::{self, month_name};
 use super::shell::{font_size, Dark};
 use super::time_page::{draw_glyph, Daypart, Glyph, MOON, SUN};
@@ -21,18 +22,16 @@ use super::time_page::{draw_glyph, Daypart, Glyph, MOON, SUN};
 /// What a row does to the value when it is chosen.
 #[derive(Clone, Copy)]
 pub enum Apply {
-    Date(NaiveDate),
+    Date(Date),
     Month(i32, u32),
     Time(u32, u32),
-    DateAndTime(NaiveDate, u32, u32),
+    DateAndTime(Date, u32, u32),
 }
 
 impl Apply {
     pub fn to(self, value: &mut PickerValue) {
         match self {
-            Self::Date(date) => {
-                (value.year, value.month, value.day) = (date.year(), date.month(), date.day());
-            }
+            Self::Date(date) => *value = value.with_date(date),
             Self::Month(year, month) => {
                 (value.year, value.month, value.day) = (year, month, 1);
             }
@@ -67,11 +66,11 @@ pub struct Group {
     pub picks: Vec<QuickPick>,
 }
 
-fn date_value(date: NaiveDate) -> String {
+fn date_value(date: Date) -> String {
     locale::format(date, "%a %-d %b %Y")
 }
 
-fn day_pick(date: NaiveDate, glyph: Glyph, tint: (f64, f64, f64), title: &str) -> QuickPick {
+fn day_pick(date: Date, glyph: Glyph, tint: (f64, f64, f64), title: &str) -> QuickPick {
     QuickPick {
         pie: None,
         glyph,
@@ -83,28 +82,29 @@ fn day_pick(date: NaiveDate, glyph: Glyph, tint: (f64, f64, f64), title: &str) -
 }
 
 /// The next date that falls on `weekday`, never today.
-fn next_weekday(today: NaiveDate, weekday: chrono::Weekday) -> NaiveDate {
-    let current = today.weekday().num_days_from_monday();
-    let wanted = weekday.num_days_from_monday();
+fn next_weekday(today: Date, weekday: Weekday) -> Date {
+    let current = today.weekday().to_monday_zero_offset();
+    let wanted = weekday.to_monday_zero_offset();
     let mut ahead = (wanted + 7 - current) % 7;
     if ahead == 0 {
         ahead = 7;
     }
-    today.checked_add_days(Days::new(u64::from(ahead))).unwrap_or(today)
+    today.checked_add(ahead.days()).unwrap_or(today)
 }
 
 /// The groups for a kind: relative times and dayparts, or relative days and jumps.
 pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
-    let now: NaiveDateTime = Local::now().naive_local();
+    let now = Zoned::now().datetime();
     let today = now.date();
+    let (hour, minute) = (now.hour() as u32, now.minute() as u32);
 
     if kind == PickerKind::Month {
-        let this_month = (today.year(), today.month());
-        let plus = |months: u32| {
-            let date = NaiveDate::from_ymd_opt(this_month.0, this_month.1, 1)
-                .and_then(|d| d.checked_add_months(Months::new(months)))
+        let this_month = (i32::from(today.year()), today.month() as u32);
+        let plus = |months: i32| {
+            let date = ymd(this_month.0, this_month.1, 1)
+                .and_then(|d| d.checked_add(months.months()).ok())
                 .unwrap_or(today);
-            (date.year(), date.month())
+            (i32::from(date.year()), date.month() as u32)
         };
         let month_pick = |(year, month): (i32, u32), title: &str| QuickPick {
             pie: None,
@@ -127,7 +127,7 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
             Group {
                 title: "",
                 picks: vec![
-                    month_pick((today.year() + 1, 1), "January next year"),
+                    month_pick((i32::from(today.year()) + 1, 1), "January next year"),
                     month_pick(plus(12), "Same month next year"),
                 ],
             },
@@ -157,7 +157,7 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
                     tint: MOON,
                     title: "Now".to_string(),
                     value: now_value,
-                    apply: Apply::DateAndTime(today, now.hour(), now.minute()),
+                    apply: Apply::DateAndTime(today, hour, minute),
                 })
                 .chain(parts)
                 .collect(),
@@ -167,14 +167,15 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
 
     if time_section {
         let relative = |minutes: i64, pie: f64, title: &str| {
-            let at = now + chrono::TimeDelta::minutes(minutes);
+            let at = now.checked_add(minutes.minutes()).unwrap_or(now);
+            let (hour, minute) = (at.hour() as u32, at.minute() as u32);
             QuickPick {
                 pie: Some(pie),
                 glyph: Glyph::Moon,
                 tint: MOON,
                 title: title.to_string(),
-                value: clock_string(at.hour(), at.minute()),
-                apply: Apply::Time(at.hour(), at.minute()),
+                value: clock_string(hour, minute),
+                apply: Apply::Time(hour, minute),
             }
         };
         let fixed = |hour: u32, title: &str| {
@@ -213,7 +214,7 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
         ];
     }
 
-    let plus_days = |n: u64| today.checked_add_days(Days::new(n)).unwrap_or(today);
+    let plus_days = |n: i64| today.checked_add(n.days()).unwrap_or(today);
     let brand = (0.141, 0.227, 0.408);
     // Headerless groups, separated by rules, as the date screen lists them.
     vec![
@@ -222,14 +223,14 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
             picks: vec![
                 day_pick(today, Glyph::Moon, MOON, "Today"),
                 day_pick(plus_days(1), Glyph::Moon, MOON, "Tomorrow"),
-                day_pick(next_weekday(today, chrono::Weekday::Sat), Glyph::Moon, MOON, "This weekend"),
+                day_pick(next_weekday(today, Weekday::Saturday), Glyph::Moon, MOON, "This weekend"),
             ],
         },
         Group {
             title: "",
             picks: vec![
-                day_pick(next_weekday(today, chrono::Weekday::Mon), Glyph::Sun, brand, "Next Monday"),
-                day_pick(next_weekday(today, chrono::Weekday::Fri), Glyph::Sun, brand, "Next Friday"),
+                day_pick(next_weekday(today, Weekday::Monday), Glyph::Sun, brand, "Next Monday"),
+                day_pick(next_weekday(today, Weekday::Friday), Glyph::Sun, brand, "Next Friday"),
             ],
         },
         Group {
@@ -237,12 +238,7 @@ pub fn groups(kind: PickerKind, time_section: bool) -> Vec<Group> {
             picks: vec![
                 day_pick(plus_days(7), Glyph::Moon, MOON, "In 1 week"),
                 day_pick(plus_days(14), Glyph::Moon, MOON, "In 2 weeks"),
-                day_pick(
-                    today.checked_add_months(Months::new(1)).unwrap_or(today),
-                    Glyph::Moon,
-                    MOON,
-                    "In 1 month",
-                ),
+                day_pick(today.checked_add(1.month()).unwrap_or(today), Glyph::Moon, MOON, "In 1 month"),
             ],
         },
     ]

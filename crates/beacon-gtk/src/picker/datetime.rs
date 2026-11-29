@@ -3,11 +3,12 @@
 //! Values cross the seam to the engine in the HTML forms' ISO shapes — `2026-09-15`,
 //! `10:35`, `2026-09-15T10:35`, `2026-09`, `2026-W38` — so this is the one place that knows
 //! how to read and write each of them. Ported from `PickerWindow.swift`'s `PickerValue` and
-//! `PickerBounds`, with `chrono` doing the calendar arithmetic: ISO week numbering and leap
+//! `PickerBounds`, with `jiff` doing the calendar arithmetic: ISO week numbering and leap
 //! years are exactly the sort of thing that should not be hand-rolled twice.
 
 use beacon_core::event::PickerKind;
-use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, Timelike, Weekday};
+use jiff::civil::{Date, ISOWeekDate, Time, Weekday};
+use jiff::{ToSpan, Zoned};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Enough calendar fields for every kind, formatted per kind. A picker holds one of these
@@ -27,13 +28,13 @@ pub struct PickerValue {
 impl PickerValue {
     /// Today, now — the fallback when a control has no value, or an unreadable one.
     pub fn now(step: Option<i64>) -> Self {
-        let now = Local::now().naive_local();
+        let now = Zoned::now();
         let mut value = Self {
-            year: now.year(),
-            month: now.month(),
-            day: now.day(),
-            hour: now.hour(),
-            minute: now.minute(),
+            year: now.year().into(),
+            month: now.month() as u32,
+            day: now.day() as u32,
+            hour: now.hour() as u32,
+            minute: now.minute() as u32,
             second: None,
         };
         // A step of a minute or more means the control only accepts times on that grid, so
@@ -59,7 +60,7 @@ impl PickerValue {
         match kind {
             PickerKind::Date => {
                 let (y, m, d) = split_date(text)?;
-                NaiveDate::from_ymd_opt(y, m, d)?;
+                ymd(y, m, d)?;
                 (value.year, value.month, value.day) = (y, m, d);
             }
             PickerKind::Time => {
@@ -69,7 +70,7 @@ impl PickerValue {
             PickerKind::DateTimeLocal => {
                 let (date, time) = text.split_once('T')?;
                 let (y, m, d) = split_date(date)?;
-                NaiveDate::from_ymd_opt(y, m, d)?;
+                ymd(y, m, d)?;
                 let (h, min, s) = split_time(time)?;
                 (value.year, value.month, value.day) = (y, m, d);
                 (value.hour, value.minute, value.second) = (h, min, s);
@@ -77,14 +78,14 @@ impl PickerValue {
             PickerKind::Month => {
                 let (y, m) = text.split_once('-')?;
                 let (y, m) = (y.parse().ok()?, m.parse().ok()?);
-                NaiveDate::from_ymd_opt(y, m, 1)?;
+                ymd(y, m, 1)?;
                 (value.year, value.month, value.day) = (y, m, 1);
             }
             PickerKind::Week => {
                 // `2026-W38` names a week, and the picker holds the Monday of it.
                 let (y, w) = text.split_once("-W")?;
-                let monday = NaiveDate::from_isoywd_opt(y.parse().ok()?, w.parse().ok()?, Weekday::Mon)?;
-                (value.year, value.month, value.day) = (monday.year(), monday.month(), monday.day());
+                let monday = ISOWeekDate::new(y.parse().ok()?, w.parse().ok()?, Weekday::Monday).ok()?.date();
+                value = value.with_date(monday);
             }
             PickerKind::Color => return None,
         }
@@ -107,7 +108,7 @@ impl PickerValue {
                 // The ISO week year is not always the calendar year: 1 January can belong to
                 // the last week of the year before.
                 Some(date) => {
-                    let week = date.iso_week();
+                    let week = date.iso_week_date();
                     format!("{:04}-W{:02}", week.year(), week.week())
                 }
                 None => String::new(),
@@ -116,24 +117,21 @@ impl PickerValue {
         }
     }
 
-    pub fn date(self) -> Option<NaiveDate> {
-        NaiveDate::from_ymd_opt(self.year, self.month, self.day)
+    pub fn date(self) -> Option<Date> {
+        ymd(self.year, self.month, self.day)
     }
 
     // Used by the time pickers, which land in the next pass; the value model and the
     // shell's section API are kept whole rather than split across two commits.
     #[allow(dead_code)]
-    pub fn time(self) -> Option<NaiveTime> {
-        NaiveTime::from_hms_opt(self.hour, self.minute, self.second.unwrap_or(0))
+    pub fn time(self) -> Option<Time> {
+        let field = |n: u32| i8::try_from(n).ok();
+        Time::new(field(self.hour)?, field(self.minute)?, field(self.second.unwrap_or(0))?, 0).ok()
     }
 
     /// How many days the month has, for clamping a day that survives a month change.
     pub fn days_in(year: i32, month: u32) -> u32 {
-        let (next_year, next_month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
-        NaiveDate::from_ymd_opt(next_year, next_month, 1)
-            .and_then(|first| first.pred_opt())
-            .map(|last| last.day())
-            .unwrap_or(31)
+        ymd(year, month, 1).map(|first| first.days_in_month() as u32).unwrap_or(31)
     }
 
     /// Move the day onto a month that may be shorter than the one it came from.
@@ -145,15 +143,21 @@ impl PickerValue {
     }
 
     /// The Monday of the week this value falls in, which is what a week picker holds.
-    pub fn monday(self) -> Option<NaiveDate> {
+    pub fn monday(self) -> Option<Date> {
         let date = self.date()?;
-        date.checked_sub_days(Days::new(u64::from(date.weekday().num_days_from_monday())))
+        date.checked_sub(date.weekday().to_monday_zero_offset().days()).ok()
     }
 
-    pub fn with_date(mut self, date: NaiveDate) -> Self {
-        (self.year, self.month, self.day) = (date.year(), date.month(), date.day());
+    pub fn with_date(mut self, date: Date) -> Self {
+        (self.year, self.month, self.day) = (date.year().into(), date.month() as u32, date.day() as u32);
         self
     }
+}
+
+/// The date for these fields, or `None` when there is no such day. Picker fields are
+/// `i32`/`u32` and jiff's are `i16`/`i8`, so a value outside those is no date either.
+pub fn ymd(year: i32, month: u32, day: u32) -> Option<Date> {
+    Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
 }
 
 /// "10:30 PM" or "22:30", depending on how this desktop writes times.
@@ -256,7 +260,7 @@ impl PickerBounds {
 
     /// Whether a day is one the control would accept: inside `min..=max`, and on the step
     /// grid counted from `min` — or from 1970-01-01, the spec's default base.
-    pub fn allows(&self, date: NaiveDate) -> bool {
+    pub fn allows(&self, date: Date) -> bool {
         if let Some(min) = self.min.and_then(PickerValue::date) {
             if date < min {
                 return false;
@@ -269,11 +273,8 @@ impl PickerBounds {
         }
         if self.kind == PickerKind::Date {
             if let Some(step) = self.step.filter(|step| *step > 1) {
-                let base = self
-                    .min
-                    .and_then(PickerValue::date)
-                    .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).expect("1970-01-01 is a date"));
-                if (date - base).num_days().rem_euclid(step) != 0 {
+                let base = self.min.and_then(PickerValue::date).unwrap_or(jiff::civil::date(1970, 1, 1));
+                if i64::from((date - base).get_days()).rem_euclid(step) != 0 {
                     return false;
                 }
             }
@@ -283,12 +284,12 @@ impl PickerBounds {
 
     /// The nearest day the control accepts, searching outwards, so a picker opening on a
     /// disallowed value still lands somewhere it can commit.
-    pub fn nearest_allowed(&self, from: NaiveDate) -> NaiveDate {
+    pub fn nearest_allowed(&self, from: Date) -> Date {
         if self.allows(from) {
             return from;
         }
         for offset in 1..=366 {
-            for candidate in [from.checked_add_days(Days::new(offset)), from.checked_sub_days(Days::new(offset))]
+            for candidate in [from.checked_add(offset.days()), from.checked_sub(offset.days())]
                 .into_iter()
                 .flatten()
             {
@@ -397,32 +398,32 @@ mod tests {
     #[test]
     fn bounds_refuse_what_the_control_would() {
         let bounds = PickerBounds::new(PickerKind::Date, Some("2026-09-10"), Some("2026-09-20"), None);
-        assert!(!bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 9).unwrap()));
-        assert!(bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 10).unwrap()));
-        assert!(bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 20).unwrap()));
-        assert!(!bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 21).unwrap()));
+        assert!(!bounds.allows(ymd(2026, 9, 9).unwrap()));
+        assert!(bounds.allows(ymd(2026, 9, 10).unwrap()));
+        assert!(bounds.allows(ymd(2026, 9, 20).unwrap()));
+        assert!(!bounds.allows(ymd(2026, 9, 21).unwrap()));
     }
 
     #[test]
     fn a_step_makes_a_grid_counted_from_min() {
         let bounds = PickerBounds::new(PickerKind::Date, Some("2026-09-10"), None, Some("7"));
-        assert!(bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 10).unwrap()));
-        assert!(!bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 11).unwrap()));
-        assert!(bounds.allows(NaiveDate::from_ymd_opt(2026, 9, 17).unwrap()));
+        assert!(bounds.allows(ymd(2026, 9, 10).unwrap()));
+        assert!(!bounds.allows(ymd(2026, 9, 11).unwrap()));
+        assert!(bounds.allows(ymd(2026, 9, 17).unwrap()));
     }
 
     #[test]
     fn an_unreachable_day_finds_the_nearest_one_that_is_not() {
         let bounds = PickerBounds::new(PickerKind::Date, Some("2026-09-10"), Some("2026-09-20"), None);
-        let landed = bounds.nearest_allowed(NaiveDate::from_ymd_opt(2026, 9, 1).unwrap());
-        assert_eq!(landed, NaiveDate::from_ymd_opt(2026, 9, 10).unwrap());
+        let landed = bounds.nearest_allowed(ymd(2026, 9, 1).unwrap());
+        assert_eq!(landed, ymd(2026, 9, 10).unwrap());
     }
 
     #[test]
     fn monday_is_found_from_any_day_of_the_week() {
         // 15 September 2026 is a Tuesday.
         let monday = value(2026, 9, 15).monday().unwrap();
-        assert_eq!(monday, NaiveDate::from_ymd_opt(2026, 9, 14).unwrap());
+        assert_eq!(monday, ymd(2026, 9, 14).unwrap());
         // ...and a Monday is its own.
         assert_eq!(value(2026, 9, 14).monday().unwrap(), monday);
     }
