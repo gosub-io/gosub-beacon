@@ -113,6 +113,10 @@ pub(crate) fn setup_context_menu_actions(action_group: &SimpleActionGroup, windo
 
     // Close Tab
     let close_tab = SimpleAction::new("close", None);
+    // A pinned tab has to be unpinned before it can close (`close_tab` refuses it too).
+    if info.is_pinned {
+        close_tab.set_enabled(false);
+    }
     let window_clone = window.clone();
     close_tab.connect_activate(move |_, _| {
         window_clone.imp().close_tab(info.id);

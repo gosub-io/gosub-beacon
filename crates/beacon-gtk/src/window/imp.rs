@@ -8,7 +8,7 @@ use beacon_core::beacon::Beacon;
 use beacon_core::command::BeaconCommand;
 use beacon_core::download::DownloadState;
 use beacon_core::event::{BeaconEvent, Cursor, PickerKind};
-use beacon_core::tab::{GosubTab, GosubTabManager, HistoryEntryId, TabCommand, TabId};
+use beacon_core::tab::{CloseRefusal, GosubTab, GosubTabManager, HistoryEntryId, TabCommand, TabId};
 use glib::subclass::InitializingObject;
 use gosub_engine::events::{EngineEvent, NavigationEvent, TabCommand as EngineTabCommand};
 use gosub_engine::tab::TabHandle;
@@ -60,6 +60,12 @@ impl<T: IsA<Widget>> WidgetExtTabId for T {
         unsafe { self.qdata::<TabId>(*TAB_ID_QUARK).map(|ptr| *ptr.as_ref()) }
     }
 }
+
+/// A tab chip being dragged. Its own type, so only the tab strip takes it: sent as a string,
+/// any text field (the address bar, another application) would take the drop and paste the id.
+#[derive(Clone, Copy, Debug, glib::Boxed)]
+#[boxed_type(name = "BeaconDraggedTab")]
+struct DraggedTab(TabId);
 
 /// One download this session, as shown in the downloads popover.
 #[derive(CompositeTemplate)]
@@ -2859,9 +2865,12 @@ impl BrowserWindow {
         let position = self.chips().iter().position(|c| c.get_tab_id() == Some(tab_id));
 
         let mut manager = self.tab_manager.lock().unwrap();
-        if manager.tab_count() == 1 {
+        if let Some(refusal) = manager.close_refusal(tab_id) {
             drop(manager);
-            self.log("Cannot close the last tab");
+            self.log(match refusal {
+                CloseRefusal::LastTab => "Cannot close the last tab",
+                CloseRefusal::Pinned => "Cannot close a pinned tab, unpin it first",
+            });
             return;
         }
         if let Some(tab) = manager.get_tab(tab_id) {
@@ -3822,8 +3831,89 @@ impl BrowserWindow {
         });
         chip.add_controller(middle);
 
+        self.add_chip_drag_and_drop(&chip, tab_id);
         self.populate_chip(&chip, tab);
         chip
+    }
+
+    /// Let the chip be dragged to another place in the strip, and take drops of other chips.
+    /// Dropping on a chip's leading or trailing half puts the dragged tab before or after it
+    /// (see [`GosubTabManager::move_beside`]).
+    fn add_chip_drag_and_drop(&self, chip: &gtk4::Box, tab_id: TabId) {
+        // Capture phase: the label toggle would otherwise take the press and the drag never
+        // starts. A plain click still reaches the toggle, since the source only claims the
+        // sequence once the pointer has moved past the drag threshold.
+        let source = gtk4::DragSource::new();
+        source.set_actions(gdk::DragAction::MOVE);
+        source.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let grab = Rc::new(Cell::new((0.0, 0.0)));
+        source.connect_prepare({
+            let grab = grab.clone();
+            move |_, x, y| {
+                grab.set((x, y));
+                Some(gdk::ContentProvider::for_value(&DraggedTab(tab_id).to_value()))
+            }
+        });
+        source.connect_drag_begin(move |source, _| {
+            if let Some(widget) = source.widget() {
+                let (x, y) = grab.get();
+                source.set_icon(Some(&gtk4::WidgetPaintable::new(Some(&widget))), x as i32, y as i32);
+            }
+        });
+        chip.add_controller(source);
+
+        let target = gtk4::DropTarget::new(DraggedTab::static_type(), gdk::DragAction::MOVE);
+        // Preload, so motion knows which tab is coming and can mark where it will land.
+        target.set_preload(true);
+        let window = self.obj().clone();
+        target.connect_motion(move |target, x, _| {
+            let imp = window.imp();
+            imp.clear_drop_markers();
+            let (Some(widget), Some(DraggedTab(dragged))) = (target.widget(), target.value().and_then(|v| v.get::<DraggedTab>().ok()))
+            else {
+                return gdk::DragAction::empty();
+            };
+            let after = Self::drop_is_after(&widget, x);
+            // Mark the tab it lands next to, which is not the one under the pointer when the
+            // drop crosses the pinned boundary. No marker and no drop when nothing would move.
+            let landing = imp.tab_manager.lock().unwrap().landing_beside(dragged, tab_id, after);
+            let Some((next_to, after)) = landing else {
+                return gdk::DragAction::empty();
+            };
+            if let Some(chip) = imp.chip_for_tab(next_to) {
+                chip.add_css_class(if after { "drop-after" } else { "drop-before" });
+            }
+            gdk::DragAction::MOVE
+        });
+        let window = self.obj().clone();
+        target.connect_leave(move |_| window.imp().clear_drop_markers());
+        let window = self.obj().clone();
+        target.connect_drop(move |target, value, x, _| {
+            let imp = window.imp();
+            imp.clear_drop_markers();
+            let (Some(widget), Ok(DraggedTab(dragged))) = (target.widget(), value.get::<DraggedTab>()) else {
+                return false;
+            };
+            let after = Self::drop_is_after(&widget, x);
+            imp.tab_manager.lock().unwrap().move_beside(dragged, tab_id, after);
+            imp.refresh_tabs();
+            true
+        });
+        chip.add_controller(target);
+    }
+
+    /// Whether a drop at `x` is on the chip's trailing half: the right one, or the left one
+    /// when the strip is mirrored for a right-to-left language.
+    fn drop_is_after(chip: &Widget, x: f64) -> bool {
+        let right = x > chip.width() as f64 / 2.0;
+        right != (chip.direction() == gtk4::TextDirection::Rtl)
+    }
+
+    fn clear_drop_markers(&self) {
+        for chip in self.chips() {
+            chip.remove_css_class("drop-before");
+            chip.remove_css_class("drop-after");
+        }
     }
 
     /// Fill (or refill) a chip's contents for `tab`, preserving which chip is selected.
