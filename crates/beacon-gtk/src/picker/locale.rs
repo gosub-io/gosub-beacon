@@ -3,10 +3,10 @@
 //!
 //! The Mac asks Foundation (`DateFormatter`, `Calendar.firstWeekday`, a "j" skeleton). There
 //! is no such thing in Rust without ICU, so this reads the glibc locale tables that
-//! `pure-rust-locales` carries, which is also where chrono's localised formatting comes from.
+//! `pure-rust-locales` carries.
 //! The locale is the one for times: `LC_ALL`, then `LC_TIME`, then `LANG`, as POSIX orders them.
 
-use chrono::{Datelike, NaiveDate, Weekday};
+use jiff::civil::{Date, Weekday};
 use pure_rust_locales::{locale_match, Locale};
 use std::sync::OnceLock;
 
@@ -61,7 +61,7 @@ fn pick(names: &[&'static str], month: u32) -> &'static str {
 pub fn weekday_initials(day: Weekday) -> String {
     let locale = locale();
     let names = locale_match!(locale => LC_TIME::ABDAY);
-    let name = names.get(day.num_days_from_sunday() as usize).copied().unwrap_or("");
+    let name = names.get(day.to_sunday_zero_offset() as usize).copied().unwrap_or("");
     name.chars().take(2).collect()
 }
 
@@ -74,17 +74,17 @@ fn first_weekday_of(locale: Locale) -> Weekday {
     // A locale with no data (POSIX) keeps ISO's Monday, which is what the pickers drew
     // before they read the locale at all.
     let Some(week) = locale_match!(locale => LC_TIME::WEEK) else {
-        return Weekday::Mon;
+        return Weekday::Monday;
     };
     // glibc: `week` names a date that is day 1 of the week, and `first_weekday` counts from
     // there, 1 being that day itself. Unset means 1.
     let day_one = week
         .get(1)
-        .and_then(|&ymd| NaiveDate::from_ymd_opt((ymd / 10000) as i32, (ymd / 100 % 100) as u32, (ymd % 100) as u32))
+        .and_then(|&ymd| super::datetime::ymd((ymd / 10000) as i32, (ymd / 100 % 100) as u32, (ymd % 100) as u32))
         .map(|date| date.weekday())
-        .unwrap_or(Weekday::Sun);
+        .unwrap_or(Weekday::Sunday);
     let offset = locale_match!(locale => LC_TIME::FIRST_WEEKDAY).unwrap_or(1) - 1;
-    (0..offset.rem_euclid(7)).fold(day_one, |day, _| day.succ())
+    (0..offset.rem_euclid(7)).fold(day_one, |day, _| day.next())
 }
 
 /// Whether this locale writes times with AM/PM.
@@ -97,9 +97,50 @@ fn uses_12_hour_of(locale: Locale) -> bool {
     ["%p", "%P", "%r", "%I", "%l"].iter().any(|spec| format.contains(spec))
 }
 
-/// `date` formatted with chrono's specifiers, in the locale's words.
-pub fn format(date: NaiveDate, pattern: &str) -> String {
-    date.format_localized(pattern, locale()).to_string()
+/// `date` written with strftime's `%A %a %B %b %d %-d %Y %%`, in the locale's words. Those are
+/// all the pickers ask for; any other `%` sequence is written as it stands.
+pub fn format(date: Date, pattern: &str) -> String {
+    format_in(date, pattern, locale())
+}
+
+fn format_in(date: Date, pattern: &str, locale: Locale) -> String {
+    let weekday = date.weekday().to_sunday_zero_offset() as usize;
+    let month = date.month() as usize - 1;
+    let name = |names: &[&str], index: usize| names.get(index).copied().unwrap_or("").to_string();
+
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let rest = chars.as_str();
+        let (spec, len) = if rest.starts_with("-d") {
+            ("-d", 2)
+        } else {
+            (rest.get(..1).unwrap_or(""), 1)
+        };
+        let text = match spec {
+            "A" => name(locale_match!(locale => LC_TIME::DAY), weekday),
+            "a" => name(locale_match!(locale => LC_TIME::ABDAY), weekday),
+            // The format form, which is the genitive where the language has one ("26
+            // сентября"): `month_name` is the one for a heading.
+            "B" => name(locale_match!(locale => LC_TIME::MON), month),
+            "b" => name(locale_match!(locale => LC_TIME::ABMON), month),
+            "d" => format!("{:02}", date.day()),
+            "-d" => date.day().to_string(),
+            "Y" => format!("{:04}", date.year()),
+            "%" => "%".to_string(),
+            _ => {
+                out.push('%');
+                continue;
+            }
+        };
+        out.push_str(&text);
+        chars = rest[len..].chars();
+    }
+    out
 }
 
 #[cfg(test)]
@@ -120,10 +161,10 @@ mod tests {
 
     #[test]
     fn weeks_start_where_the_locale_starts_them() {
-        assert_eq!(first_weekday_of(Locale::en_US), Weekday::Sun);
-        assert_eq!(first_weekday_of(Locale::nl_NL), Weekday::Mon);
-        assert_eq!(first_weekday_of(Locale::en_GB), Weekday::Mon);
-        assert_eq!(first_weekday_of(Locale::POSIX), Weekday::Mon);
+        assert_eq!(first_weekday_of(Locale::en_US), Weekday::Sunday);
+        assert_eq!(first_weekday_of(Locale::nl_NL), Weekday::Monday);
+        assert_eq!(first_weekday_of(Locale::en_GB), Weekday::Monday);
+        assert_eq!(first_weekday_of(Locale::POSIX), Weekday::Monday);
     }
 
     #[test]
@@ -132,5 +173,46 @@ mod tests {
         assert!(!uses_12_hour_of(Locale::en_GB));
         assert!(!uses_12_hour_of(Locale::nl_NL));
         assert!(!uses_12_hour_of(Locale::ja_JP));
+    }
+
+    #[test]
+    fn dates_read_as_the_locale_writes_them() {
+        let cases = [
+            (Locale::en_US, (2026, 1, 3), "%A %-d %B %Y", "Saturday 3 January 2026"),
+            (Locale::en_US, (2026, 1, 3), "%a %-d %b %Y", "Sat 3 Jan 2026"),
+            (Locale::POSIX, (2026, 5, 31), "%A %-d %B %Y", "Sunday 31 May 2026"),
+            (Locale::POSIX, (2026, 5, 31), "%-d %b", "31 May"),
+            (Locale::ru_RU, (2026, 9, 14), "%A %-d %B %Y", "Понедельник 14 сентября 2026"),
+            (Locale::ru_RU, (2026, 5, 31), "%a %-d %b %Y", "Вс 31 мая 2026"),
+            (Locale::pl_PL, (2026, 1, 3), "%A %-d %B %Y", "sobota 3 stycznia 2026"),
+            (Locale::pl_PL, (2026, 5, 31), "%-d %b", "31 maj"),
+            (Locale::uk_UA, (2026, 1, 3), "%a %-d %b %Y", "сб 3 січ 2026"),
+            (Locale::el_GR, (2026, 9, 14), "%A %-d %B %Y", "Δευτέρα 14 Σεπτεμβρίου 2026"),
+            // glibc pads the Japanese abbreviated month to two columns.
+            (Locale::ja_JP, (2026, 9, 14), "%-d %b", "14  9月"),
+            (Locale::ja_JP, (2026, 5, 31), "%A %-d %B %Y", "日曜日 31 5月 2026"),
+        ];
+        for (locale, (y, m, d), pattern, expected) in cases {
+            let date = jiff::civil::date(y, m, d);
+            assert_eq!(format_in(date, pattern, locale), expected, "{locale:?} {pattern}");
+        }
+    }
+
+    #[test]
+    fn the_day_pads_unless_asked_not_to() {
+        let date = jiff::civil::date(2026, 1, 3);
+        assert_eq!(format_in(date, "%d/%-d", Locale::POSIX), "03/3");
+    }
+
+    #[test]
+    fn the_year_has_four_digits() {
+        let date = jiff::civil::date(999, 5, 5);
+        assert_eq!(format_in(date, "%-d %b %Y", Locale::POSIX), "5 May 0999");
+    }
+
+    #[test]
+    fn an_unknown_specifier_is_written_as_it_stands() {
+        let date = jiff::civil::date(2026, 1, 3);
+        assert_eq!(format_in(date, "%Y %q 100%% 5%", Locale::POSIX), "2026 %q 100% 5%");
     }
 }

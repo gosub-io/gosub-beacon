@@ -42,16 +42,16 @@ glib-build-tools = "0.21.0"
 
 anyhow = "1.0.95"
 async-channel = "2.3.1"
-chrono = { version = "0.4.39", features = ["unstable-locales"] }
 clap = { version = "4.6.0", features = ["derive"] }
 env_logger = "0.11"
 dirs = "6.0.0"
+jiff = "0.2.35"
 lazy_static = "1.5.0"
 log = "0.4.22"
 once_cell = "1.5"
 sys-locale = "0.3.2"
-# The glibc locale tables chrono formats from; the pickers read week starts and clock
-# formats out of them too.
+# The glibc locale tables: month and day names, week starts and clock formats for the
+# pickers.
 pure-rust-locales = "0.8.2"
 # No default features: they add native-tls (OpenSSL on Linux and Android) next to the rustls
 # stack already asked for here, and OpenSSL does not cross-compile to Android. The other

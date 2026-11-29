@@ -11,6 +11,10 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant unmaintained
     "RUSTSEC-2026-0371", # zvariant_derive unmaintained
     "RUSTSEC-2026-0372", # zbus_names unmaintained
+    # `chrono` is unmaintained and no release fixes that. Beacon does not use it; it comes in
+    # through gosub_engine and gosub-sonar, and the engine ignores this advisory too. Drop this
+    # when they move off it.
+    "RUSTSEC-2026-0543", # chrono unmaintained
 ]
 
 [licenses]

@@ -676,25 +676,40 @@ impl GosubTabManager {
     /// slot in the tab's own list. List membership changes only via [`Self::pin_tab`] /
     /// [`Self::unpin_tab`], so `is_pinned` and membership can never disagree.
     pub fn reorder(&mut self, tab_id: TabId, position: usize) {
-        // Unknown tab: nothing to reorder. This used to `.unwrap()`, which panics on a stale
-        // id - the same failure that aborted the app from the Insert/Update handlers, since a
-        // command batch can name a tab that an earlier command in the batch already closed.
-        let pinned = match self.tabs.get(&tab_id) {
-            Some(tab) => tab.is_pinned(),
-            None => return,
+        let Some((pinned, from, local_target)) = self.reorder_slots(tab_id, position) else {
+            return;
         };
-        let pinned_len = self.pinned_tab_order.len();
+        if local_target == from {
+            return;
+        }
 
+        let pinned_len = self.pinned_tab_order.len();
         let list = if pinned {
             &mut self.pinned_tab_order
         } else {
             &mut self.unpinned_tab_order
         };
-        let Some(from) = list.iter().position(|id| id == &tab_id) else {
-            // `is_pinned` disagrees with list membership. Only reachable if something set the
-            // flag directly instead of going through pin_tab/unpin_tab.
-            return;
-        };
+        list.remove(from);
+        list.insert(local_target, tab_id);
+
+        // Report the resting place as a strip index, matching what the view expects.
+        let global = if pinned { local_target } else { pinned_len + local_target };
+        self.commands.push(TabCommand::Move(tab_id, global as u32));
+    }
+
+    /// For [`Self::reorder`]: whether `tab_id` is pinned, and its index in its own list now and
+    /// after the move. `None` for a tab that is not in the strip.
+    fn reorder_slots(&self, tab_id: TabId, position: usize) -> Option<(bool, usize, usize)> {
+        // Unknown tab: nothing to reorder. This used to `.unwrap()`, which panics on a stale
+        // id - the same failure that aborted the app from the Insert/Update handlers, since a
+        // command batch can name a tab that an earlier command in the batch already closed.
+        let pinned = self.tabs.get(&tab_id)?.is_pinned();
+        let pinned_len = self.pinned_tab_order.len();
+
+        let list = if pinned { &self.pinned_tab_order } else { &self.unpinned_tab_order };
+        // `is_pinned` disagrees with list membership only if something set the flag directly
+        // instead of going through pin_tab/unpin_tab.
+        let from = list.iter().position(|id| id == &tab_id)?;
 
         // `position` indexes the concatenated strip (pinned first, then unpinned), which is what
         // the view resolves TabCommand::Move against. Translate it into this list, clamping
@@ -704,22 +719,79 @@ impl GosubTabManager {
         } else {
             position.saturating_sub(pinned_len).min(list.len() - 1)
         };
+        Some((pinned, from, local_target))
+    }
+
+    /// Move `tab_id` next to `target`: before it, or after it when `after` is set. This is a
+    /// tab dropped on the left or right half of another tab's chip. Like [`Self::reorder`], it
+    /// never crosses the pinned boundary.
+    pub fn move_beside(&mut self, tab_id: TabId, target: TabId, after: bool) {
+        if let Some(position) = self.beside_position(tab_id, target, after) {
+            self.reorder(tab_id, position);
+        }
+    }
+
+    /// Where [`Self::move_beside`] would put `tab_id`, as the tab it ends up next to and whether
+    /// it lands after that tab. `None` when the tab would stay where it is. A drop across the
+    /// pinned boundary names the tab at the boundary, not `target`, since that is where it lands.
+    pub fn landing_beside(&self, tab_id: TabId, target: TabId, after: bool) -> Option<(TabId, bool)> {
+        let position = self.beside_position(tab_id, target, after)?;
+        let (pinned, from, local_target) = self.reorder_slots(tab_id, position)?;
         if local_target == from {
-            return;
+            return None;
         }
 
+        let mut list: Vec<TabId> = if pinned {
+            self.pinned_tab_order.iter().copied().collect()
+        } else {
+            self.unpinned_tab_order.iter().copied().collect()
+        };
         list.remove(from);
-        list.insert(local_target, tab_id);
-
-        // Report the resting place as a strip index, matching what the view expects.
-        let global = if pinned { local_target } else { pinned_len + local_target };
-        self.commands.push(TabCommand::Move(tab_id, global as u32));
+        // A move happened, so the list holds at least one other tab.
+        Some(match local_target {
+            0 => (list[0], false),
+            n => (list[n - 1], true),
+        })
     }
+
+    /// The strip index [`Self::reorder`] takes for a drop beside `target`.
+    fn beside_position(&self, tab_id: TabId, target: TabId, after: bool) -> Option<usize> {
+        let order = self.order();
+        let from = order.iter().position(|id| *id == tab_id)?;
+        let to = order.iter().position(|id| *id == target)?;
+        if from == to {
+            return None;
+        }
+
+        // `reorder` takes the index the tab ends up at, so count the target's slot as if the
+        // tab had already been taken out of the strip.
+        let to = if from < to { to - 1 } else { to };
+        Some(to + usize::from(after))
+    }
+
+    /// Why `tab_id` may not be closed, or `None` when it may. The last tab never closes, and a
+    /// pinned tab has to be unpinned first.
+    pub fn close_refusal(&self, tab_id: TabId) -> Option<CloseRefusal> {
+        if self.tab_count() == 1 {
+            return Some(CloseRefusal::LastTab);
+        }
+        match self.tabs.get(&tab_id) {
+            Some(tab) if tab.is_pinned() => Some(CloseRefusal::Pinned),
+            _ => None,
+        }
+    }
+}
+
+/// See [`GosubTabManager::close_refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRefusal {
+    LastTab,
+    Pinned,
 }
 
 #[cfg(test)]
 mod test {
-    use super::{GosubTab, GosubTabManager, History, HistoryEntryId, HistorySnapshot, TabCommand, TabId};
+    use super::{CloseRefusal, GosubTab, GosubTabManager, History, HistoryEntryId, HistorySnapshot, TabCommand, TabId};
     use gosub_engine::tab::HistoryEntrySummary;
     use gosub_engine::NavigationId;
     use url::Url;
@@ -1047,6 +1119,199 @@ mod test {
         manager.reorder(tab_id, 0);
 
         assert_eq!(manager.tab_count(), 0);
+    }
+
+    #[test]
+    fn move_beside_a_later_tab_lands_on_the_side_it_was_dropped() {
+        let (mut m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        m.move_beside(u1, u3, false);
+        assert_eq!(m.order(), vec![p1, p2, u2, u1, u3]);
+
+        m.move_beside(u1, u3, true);
+        assert_eq!(m.order(), vec![p1, p2, u2, u3, u1]);
+    }
+
+    #[test]
+    fn move_beside_an_earlier_tab_lands_on_the_side_it_was_dropped() {
+        let (mut m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        m.move_beside(u3, u1, false);
+        assert_eq!(m.order(), vec![p1, p2, u3, u1, u2]);
+
+        m.move_beside(u2, u3, true);
+        assert_eq!(m.order(), vec![p1, p2, u3, u2, u1]);
+    }
+
+    #[test]
+    fn move_beside_a_neighbour_on_the_near_side_stays_put() {
+        let (mut m, ids) = strip();
+        let (u1, u2) = (ids[2], ids[3]);
+        let before = m.order();
+        let _ = m.commands();
+
+        // U1 already sits just before U2, and U2 just after U1.
+        m.move_beside(u1, u2, false);
+        m.move_beside(u2, u1, true);
+        assert_eq!(m.order(), before);
+        assert!(m.commands().is_empty());
+    }
+
+    #[test]
+    fn move_beside_itself_is_a_noop() {
+        let (mut m, ids) = strip();
+        let u2 = ids[3];
+        let before = m.order();
+        let _ = m.commands();
+
+        m.move_beside(u2, u2, false);
+        m.move_beside(u2, u2, true);
+        assert_eq!(m.order(), before);
+        assert!(m.commands().is_empty());
+    }
+
+    #[test]
+    fn move_beside_reorders_pinned_tabs_among_themselves() {
+        let (mut m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        m.move_beside(p1, p2, true);
+        assert_eq!(m.order(), vec![p2, p1, u1, u2, u3]);
+        assert!(m.get_tab(p1).unwrap().is_pinned());
+    }
+
+    #[test]
+    fn move_beside_clamps_at_the_pinned_boundary() {
+        let (mut m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        // An unpinned tab dropped on the first pinned tab stops at the first unpinned slot.
+        m.move_beside(u3, p1, false);
+        assert_eq!(m.order(), vec![p1, p2, u3, u1, u2]);
+        assert!(!m.get_tab(u3).unwrap().is_pinned());
+
+        // A pinned tab dropped on the last unpinned tab stops at the last pinned slot.
+        m.move_beside(p1, u2, true);
+        assert_eq!(m.order(), vec![p2, p1, u3, u1, u2]);
+        assert!(m.get_tab(p1).unwrap().is_pinned());
+    }
+
+    #[test]
+    fn move_beside_reports_the_move_as_a_strip_index() {
+        let (mut m, ids) = strip();
+        let (u1, u3) = (ids[2], ids[4]);
+        let _ = m.commands();
+
+        m.move_beside(u1, u3, true);
+        let commands = m.commands();
+        assert!(matches!(commands.as_slice(), [TabCommand::Move(id, 4)] if *id == u1));
+    }
+
+    #[test]
+    fn move_beside_an_unknown_tab_is_a_noop() {
+        let (mut m, ids) = strip();
+        let u1 = ids[2];
+        let before = m.order();
+        let _ = m.commands();
+
+        m.move_beside(TabId::new(), u1, false);
+        m.move_beside(u1, TabId::new(), true);
+        assert_eq!(m.order(), before);
+        assert!(m.commands().is_empty());
+    }
+
+    #[test]
+    fn landing_beside_names_the_dropped_on_tab_within_a_list() {
+        let (m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        assert_eq!(m.landing_beside(u1, u3, true), Some((u3, true)));
+        assert_eq!(m.landing_beside(u1, u3, false), Some((u2, true)), "between U2 and U3");
+        assert_eq!(m.landing_beside(u3, u1, false), Some((u1, false)));
+        assert_eq!(m.landing_beside(p2, p1, false), Some((p1, false)));
+    }
+
+    #[test]
+    fn landing_beside_is_none_when_the_tab_stays_put() {
+        let (m, ids) = strip();
+        let (u1, u2) = (ids[2], ids[3]);
+
+        assert_eq!(m.landing_beside(u1, u2, false), None);
+        assert_eq!(m.landing_beside(u2, u1, true), None);
+        assert_eq!(m.landing_beside(u2, u2, true), None);
+        assert_eq!(m.landing_beside(TabId::new(), u2, true), None);
+        assert_eq!(m.landing_beside(u2, TabId::new(), true), None);
+    }
+
+    #[test]
+    fn landing_beside_names_the_boundary_tab_for_a_drop_across_it() {
+        let (m, ids) = strip();
+        let (p1, p2, u1, u2, u3) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+
+        // U3 dropped on P1 lands before U1, the first unpinned tab.
+        assert_eq!(m.landing_beside(u3, p1, false), Some((u1, false)));
+        // P1 dropped on U2 lands after P2, the last pinned tab.
+        assert_eq!(m.landing_beside(p1, u2, true), Some((p2, true)));
+        // U1 dropped on P2 is already at the first unpinned slot.
+        assert_eq!(m.landing_beside(u1, p2, true), None);
+    }
+
+    #[test]
+    fn landing_beside_agrees_with_move_beside() {
+        let (m, ids) = strip();
+        for &tab in &ids {
+            for &target in &ids {
+                for after in [false, true] {
+                    let mut moved = GosubTabManager::new();
+                    for &id in &m.order() {
+                        moved.add_tab(m.get_tab(id).unwrap(), None);
+                    }
+                    let _ = moved.commands();
+                    moved.move_beside(tab, target, after);
+                    let order = moved.order();
+                    let at = order.iter().position(|id| *id == tab).unwrap();
+
+                    match m.landing_beside(tab, target, after) {
+                        None => assert_eq!(order, m.order()),
+                        Some((next_to, true)) => assert_eq!(order[at - 1], next_to),
+                        Some((next_to, false)) => assert_eq!(order[at + 1], next_to),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pinned_tab_is_refused_closing() {
+        let (m, ids) = strip();
+        assert_eq!(m.close_refusal(ids[0]), Some(CloseRefusal::Pinned));
+        assert_eq!(m.close_refusal(ids[1]), Some(CloseRefusal::Pinned));
+    }
+
+    #[test]
+    fn an_unpinned_tab_may_close() {
+        let (m, ids) = strip();
+        assert_eq!(m.close_refusal(ids[2]), None);
+        assert_eq!(m.close_refusal(ids[4]), None);
+    }
+
+    #[test]
+    fn a_pinned_tab_may_close_once_unpinned() {
+        let (mut m, ids) = strip();
+        m.unpin_tab(ids[0]);
+        assert_eq!(m.close_refusal(ids[0]), None);
+    }
+
+    #[test]
+    fn the_last_tab_is_refused_closing_pinned_or_not() {
+        let mut m = GosubTabManager::new();
+        let only = m.add_tab(GosubTab::new(Url::parse("about:blank").unwrap(), "only"), None);
+        assert_eq!(m.close_refusal(only), Some(CloseRefusal::LastTab));
+
+        m.pin_tab(only);
+        assert_eq!(m.close_refusal(only), Some(CloseRefusal::LastTab));
     }
 
     #[test]

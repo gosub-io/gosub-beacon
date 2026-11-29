@@ -41,9 +41,10 @@ fn query_string(url: &str) -> Value {
 
 /// Milliseconds since the epoch as the ISO 8601 a HAR file wants.
 fn iso_time(ms: u64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms as i64)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 /// The HAR `timings` block, and the entry's total time, which the format defines as their sum.
@@ -190,9 +191,9 @@ pub fn har_file_name(requests: &[NetRequest], now_ms: u64) -> String {
         .and_then(|r| url::Url::parse(&r.url).ok())
         .and_then(|url| url.host_str().map(str::to_string))
         .unwrap_or_else(|| "beacon".to_string());
-    let stamp = chrono::DateTime::from_timestamp_millis(now_ms as i64)
-        .unwrap_or_default()
-        .format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::from_millisecond(now_ms as i64)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y%m%d-%H%M%S");
     format!("{host}-{stamp}.har")
 }
 

@@ -110,6 +110,16 @@ box.tab-chip.active:hover {
 box.tab-chip.pinned {
     padding: 2px 6px;
 }
+/* Where a dragged tab will land: a bar on the side of the chip it will sit next to. The
+   strip is mirrored right-to-left, so "before" is the right edge there. */
+box.tab-chip.drop-before,
+box.tab-chip.drop-after:dir(rtl) {
+    box-shadow: inset 2px 0 @accent_color;
+}
+box.tab-chip.drop-after,
+box.tab-chip.drop-before:dir(rtl) {
+    box-shadow: inset -2px 0 @accent_color;
+}
 
 /* The label toggle draws no chrome of its own - the box above is the visible chip. */
 box.tab-chip button.tab-chip-main {

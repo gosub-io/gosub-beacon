@@ -21,9 +21,9 @@ gosub_shared.workspace = true
 beacon-profile = { path = "../beacon-profile" }
 
 anyhow.workspace = true
-chrono.workspace = true
 clap.workspace = true
 dirs.workspace = true
+jiff.workspace = true
 lazy_static.workspace = true
 log.workspace = true
 # One-shot fetch for `view-source:`, which cannot go through the engine -- see src/fetch.rs.
