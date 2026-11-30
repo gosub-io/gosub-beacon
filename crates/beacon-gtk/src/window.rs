@@ -110,7 +110,7 @@ impl BrowserWindow {
                     let mut initial_urls: Vec<String> = beacon_core::cli::Cli::global().urls.clone();
                     let session = window_clone.imp().restore.borrow().clone().unwrap_or_default();
                     if !session.is_empty() {
-                        initial_urls = session.iter().map(|t| t.url.clone()).collect();
+                        initial_urls = Vec::new();
                     } else if private || !window_clone.imp().first_window.get() {
                         // One opened for another launch's URLs starts on those alone.
                         let handed = window_clone.imp().startup_urls.borrow().as_ref().is_some_and(|u| !u.is_empty());
@@ -119,6 +119,9 @@ impl BrowserWindow {
                         initial_urls = vec!["gosub://home".to_string()];
                     }
 
+                    for tab in session.iter().cloned() {
+                        window_clone.imp().get_sender().send(Message::OpenSessionTab(tab)).await.unwrap();
+                    }
                     for url in initial_urls.iter() {
                         window_clone
                             .imp()

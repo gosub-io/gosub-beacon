@@ -601,6 +601,10 @@ size_t beacon_session_snapshot(BeaconBrowser *browser);
 char *beacon_session_url(BeaconBrowser *browser, size_t index);
 bool beacon_session_pinned(BeaconBrowser *browser, size_t index);
 bool beacon_session_active(BeaconBrowser *browser, size_t index);
+/* Open session tab `index` at the end of the strip with the back/forward history it had,
+ * and return its handle (0 for no such tab). Without a usable history it opens on
+ * beacon_session_url(index), as beacon_open_tab would. */
+BeaconTabId beacon_session_open(BeaconBrowser *browser, size_t index);
 
 /* ── settings ──────────────────────────────────────────────────────────────────
  *

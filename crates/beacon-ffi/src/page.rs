@@ -312,6 +312,19 @@ pub unsafe extern "C" fn beacon_session_url(browser: *mut BeaconBrowser, index: 
     }
 }
 
+/// Open session tab `index` at the end of the strip, with the back and forward history it
+/// had, and return its handle (0 for no such tab). Where the history cannot be used it opens
+/// on the tab's address, as [`crate::beacon_open_tab`] with [`beacon_session_url`] would.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_session_open(browser: *mut BeaconBrowser, index: usize) -> u64 {
+    let b = browser!(browser, 0);
+    let Some(tab) = b.session.get(index).cloned() else { return 0 };
+    b.open_tab_with_history(&tab.url, None, tab.history)
+}
+
 /// Whether session tab `index` was pinned.
 ///
 /// # Safety

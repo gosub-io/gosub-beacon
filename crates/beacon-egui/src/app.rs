@@ -132,8 +132,9 @@ pub struct BeaconApp {
     favicons: Favicons,
     /// Bookmarks, read from the engine's places store at startup and after the star.
     bookmarks: Vec<(String, String)>,
-    /// The tabs as last saved, so the session is written only when they change.
-    session: Vec<beacon_core::session::SessionTab>,
+    /// The tabs as last saved (`session::fingerprint`), so the session is written only when
+    /// they change.
+    session: String,
     /// The fingers on the page, at most two, in the order they went down, and where each was
     /// last seen. One scrolls the page; two pinch it.
     touches: Vec<(egui::TouchId, egui::Pos2)>,
@@ -317,7 +318,7 @@ impl BeaconApp {
             toasts: Default::default(),
             favicons: Favicons::default(),
             bookmarks: Vec::new(),
-            session: Vec::new(),
+            session: String::new(),
             touches: Vec::new(),
             pinched: false,
             wheel_zoom: 1.0,
@@ -360,7 +361,14 @@ impl BeaconApp {
             urls
         };
         let urls = if urls.is_empty() { vec!["gosub://home".to_string()] } else { urls };
-        let opened: Vec<Option<TabId>> = urls.iter().map(|url| app.open_tab(url)).collect();
+        let opened: Vec<Option<TabId>> = if session.is_empty() {
+            urls.iter().map(|url| app.open_tab(url)).collect()
+        } else {
+            session
+                .iter()
+                .map(|tab| app.open_tab_with_history(&tab.url, tab.history.clone()))
+                .collect()
+        };
         // A session where nothing would open still leaves a tab to use.
         if opened.iter().all(Option::is_none) {
             app.open_tab("gosub://home");
@@ -380,6 +388,12 @@ impl BeaconApp {
 
     /// Open a tab on `url`, creating the engine tab behind it.
     fn open_tab(&mut self, url: &str) -> Option<TabId> {
+        self.open_tab_with_history(url, None)
+    }
+
+    /// [`open_tab`](Self::open_tab), with a saved history for the engine tab to take instead
+    /// of loading `url` as a new page.
+    fn open_tab_with_history(&mut self, url: &str, history: Option<gosub_engine::tab::History>) -> Option<TabId> {
         let (_mode, url) = beacon_core::address_parser::GosubAddressParser::parse(url).ok()?;
 
         // The game is not an engine page: its tab gets a blank one underneath.
@@ -396,6 +410,7 @@ impl BeaconApp {
         };
         let engine_id = handle.tab_id;
         tab.set_tab_handle(handle.clone());
+        tab.set_saved_history(history.clone().filter(|_| !dive));
         tab.set_loading(true);
 
         let tab_id = tab.id();
@@ -404,12 +419,15 @@ impl BeaconApp {
         self.beacon.mru_mut().insert_unused(tab_id);
         self.views.insert(tab_id, TabView::default());
 
-        let target = url.to_string();
-        log::debug!("open_tab: navigating engine tab {engine_id:?} to {target}");
+        let command = match history.filter(|_| !dive) {
+            Some(history) => TabCommand::RestoreHistory { history },
+            None => TabCommand::Navigate { url: url.to_string() },
+        };
+        log::debug!("open_tab: engine tab {engine_id:?}: {}", url.as_str());
         let draw = self.draw_command();
         self.rt.spawn(async move {
-            if let Err(e) = handle.send(TabCommand::Navigate { url: target }).await {
-                log::warn!("navigate command was not delivered: {e:?}");
+            if let Err(e) = handle.send(command).await {
+                log::warn!("open command was not delivered: {e:?}");
             }
             if let Some(draw) = draw {
                 let _ = handle.send(draw).await;
@@ -1154,7 +1172,9 @@ impl eframe::App for BeaconApp {
     // Wait for the engine before the process exits, or its workers race SQLCipher's
     // exit-time cleanup (see `BrowserEngine::shutdown`).
     fn on_exit(&mut self) {
-        // The last frame saved what was open before it; this is what is open now.
+        // The last frame saved what was open before it; this is what is open now, scroll
+        // offsets included.
+        self.session.clear();
         self.save_session();
         if let Some(engine) = self.engine.take() {
             engine.shutdown(self.rt);
@@ -2341,17 +2361,25 @@ impl BeaconApp {
                     } else {
                         tab.url().to_string()
                     };
+                    let history = if self.is_diving(*id) {
+                        None
+                    } else {
+                        tab.tab_handle()
+                            .and_then(|h| beacon_core::session::tab_history(&url, h.history(), tab.saved_history()))
+                    };
                     Some(beacon_core::session::SessionTab {
                         url,
                         pinned: tab.is_pinned(),
                         active: Some(*id) == active,
+                        history,
                     })
                 })
                 .collect()
         };
-        if !session.is_empty() && session != self.session {
+        let fingerprint = beacon_core::session::fingerprint(&session);
+        if !session.is_empty() && fingerprint != self.session {
             beacon_core::session::save(&session);
-            self.session = session;
+            self.session = fingerprint;
         }
     }
 }
