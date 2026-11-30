@@ -564,9 +564,8 @@ void beacon_picker_close(BeaconBrowser *browser, BeaconTabId tab);
  * beacon_open_tab and beacon_navigate too, so a typed address and this menu item cannot
  * come apart. Reload on such a tab fetches the source again.
  *
- * The bytes come from a one-shot fetch beside the engine, carrying no cookies and sharing
- * no cache with it -- the source of a page behind a login is the logged-out HTML. That is
- * a known stopgap, not a property of this call. */
+ * The engine fetches the bytes as the user's own navigation to the page would, with the
+ * zone's cookies and cache, so the source of a page behind a login is the logged-in HTML. */
 BeaconTabId beacon_view_source(BeaconBrowser *browser, BeaconTabId tab, bool raw);
 
 /* ── a tab whose worker died ───────────────────────────────────────────────── */
