@@ -151,7 +151,7 @@ fn parse(content: &str) -> Vec<Vec<SessionTab>> {
 }
 
 /// A file that is not JSON is lost, as an unreadable file is. A tab without a URL is
-/// skipped, and one whose history does not read back opens on its URL alone.
+/// skipped, and one whose history does not read back, or is empty, opens on its URL alone.
 fn parse_v3(content: &str) -> Vec<Vec<SessionTab>> {
     let root: Value = match serde_json::from_str(content) {
         Ok(root) => root,
@@ -176,6 +176,8 @@ fn parse_tab(tab: &Value) -> Option<SessionTab> {
     let url = tab.get("url")?.as_str().filter(|u| !u.is_empty())?.to_string();
     let flag = |name: &str| tab.get(name).and_then(Value::as_bool).unwrap_or(false);
     let history = tab.get("history").and_then(|h| match serde_json::from_value::<History>(h.clone()) {
+        // Restoring it would show nothing at all; the URL at least shows the page.
+        Ok(history) if history.is_empty() => None,
         Ok(history) => Some(history),
         Err(e) => {
             log::warn!("the saved history of {url} does not read back: {e}");
@@ -364,6 +366,13 @@ mod tests {
         with.history = Some(browsed(&["https://a.example/", "https://b.example/"]));
         let text = serialize(&[vec![with]]).replace("\"parent\":0", "\"parent\":5");
         assert_eq!(parse(&text), vec![vec![tab("https://b.example/", false, true)]]);
+    }
+
+    #[test]
+    fn an_empty_history_leaves_its_tab_on_its_url() {
+        let mut with = tab("https://b.example/", false, true);
+        with.history = Some(History::default());
+        assert_eq!(parse(&serialize(&[vec![with]])), vec![vec![tab("https://b.example/", false, true)]]);
     }
 
     #[test]
