@@ -1249,6 +1249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1503,6 +1512,20 @@ checksum = "ba5a308b75df32fe02788e748662718f03fde005016435c444eea572398219fd"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "compact_str"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dfdd1c2274d9aa354115b09dc9a901d6c5576818cdf70d14cae2bdb47df00ab"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "rustversion",
+ "ryu",
+ "static_assertions",
 ]
 
 [[package]]
@@ -3167,6 +3190,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "colors-transform",
+ "compact_str",
  "cow-utils",
  "gosub_interface",
  "gosub_shared",
@@ -3175,6 +3199,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]
@@ -3192,6 +3217,7 @@ dependencies = [
  "cow-utils",
  "dashmap 7.0.0-rc2",
  "encoding_rs",
+ "flate2",
  "futures",
  "futures-util",
  "gosub-sonar",
@@ -3259,16 +3285,15 @@ dependencies = [
  "gosub_css3",
  "gosub_interface",
  "gosub_shared",
+ "indexmap",
  "lazy_static",
  "log",
  "nom 8.0.0",
  "nom_locate",
- "parking_lot",
  "phf 0.14.0",
  "regex",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
  "url",
 ]
 
@@ -3290,7 +3315,7 @@ dependencies = [
  "libc",
  "postcard",
  "serde",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3383,7 +3408,7 @@ dependencies = [
  "libc",
  "seccompiler",
  "serde",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3396,7 +3421,7 @@ dependencies = [
  "encoding_rs",
  "futures",
  "getrandom 0.4.3",
- "indexmap",
+ "hashbrown 0.17.1",
  "lazy_static",
  "memchr",
  "parking_lot",
@@ -6315,9 +6340,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4edff0039f148731aee2fd80f76dbfeb12d204ab3d1c544838d34e02151049b"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
 dependencies = [
  "bitflags 2.13.1",
  "fallible-iterator",
@@ -6464,6 +6489,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-file"
