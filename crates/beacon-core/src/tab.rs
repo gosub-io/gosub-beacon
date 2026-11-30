@@ -204,6 +204,9 @@ pub struct GosubTab {
     content: String,
     /// Handle to the engine-side tab that drives navigation and rendering.
     tab_handle: Option<TabHandle>,
+    /// The history the tab was restored with, for the session until the engine has it (see
+    /// `session::tab_history`).
+    saved_history: Option<gosub_engine::tab::History>,
     /// The navigation the engine started last (see `is_latest_navigation`).
     navigation: Option<NavigationId>,
 }
@@ -234,6 +237,7 @@ impl GosubTab {
             favicon_before_load: None,
             content: String::new(),
             tab_handle: None,
+            saved_history: None,
             navigation: None,
         }
     }
@@ -253,8 +257,21 @@ impl GosubTab {
         self.tab_handle.is_some()
     }
 
+    /// Attach the engine tab. A new one starts its own history, so a history restored into
+    /// the one before no longer stands for this tab.
     pub fn set_tab_handle(&mut self, handle: TabHandle) {
         self.tab_handle = Some(handle);
+        self.saved_history = None;
+    }
+
+    /// The history this tab's engine tab was restored with, if it was. Set after
+    /// [`Self::set_tab_handle`].
+    pub fn saved_history(&self) -> Option<&gosub_engine::tab::History> {
+        self.saved_history.as_ref()
+    }
+
+    pub fn set_saved_history(&mut self, history: Option<gosub_engine::tab::History>) {
+        self.saved_history = history;
     }
 
     /// Panic message when the tab's engine worker crashed; `None` while healthy.

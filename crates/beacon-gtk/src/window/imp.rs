@@ -2993,6 +2993,9 @@ impl BrowserWindow {
                     url: t.url().to_string(),
                     pinned: t.is_pinned(),
                     active: Some(*id) == active,
+                    history: t
+                        .tab_handle()
+                        .and_then(|h| beacon_core::session::tab_history(t.url().as_str(), h.history(), t.saved_history())),
                 })
             })
             .collect();
@@ -4305,6 +4308,20 @@ impl BrowserWindow {
         });
     }
 
+    /// Give the engine tab a saved history; it loads the entry the history was left on.
+    fn restore_engine_tab(&self, tab_id: TabId, history: gosub_engine::tab::History) {
+        let Some(handle) = self.tab_manager.lock().unwrap().get_tab(tab_id).and_then(|t| t.tab_handle()) else {
+            self.log("Tab has no engine handle yet");
+            return;
+        };
+        runtime().spawn(async move {
+            if let Err(e) = handle.send(EngineTabCommand::RestoreHistory { history }).await {
+                log::error!("restoring a tab's history failed: {e:?}");
+            }
+            let _ = handle.send(EngineTabCommand::ResumeDrawing { fps: 30 }).await;
+        });
+    }
+
     /// The tab id of the currently visible stack page, if any.
     pub(crate) fn active_tab_id(&self) -> Option<TabId> {
         // The tab manager is the truth, not the stack's visible child: core has to be able
@@ -4941,6 +4958,9 @@ impl BrowserWindow {
             Message::OpenTab(url, title) => {
                 self.open_tab(None, &url, &title);
             }
+            Message::OpenSessionTab(tab) => {
+                self.open_tab_with_history(None, &tab.url, "New Tab", tab.history);
+            }
             Message::OpenTabForeground(url, title) => {
                 // The explicit new-tab gesture switches to what it just made. `open_tab` alone
                 // does not activate, which is why Ctrl+T used to leave you on the old tab.
@@ -5076,6 +5096,18 @@ impl BrowserWindow {
     /// Opens a new tab at the given position, with the given URL and title. If the position is None,
     /// the tab will be added at the end of the tab-bar.
     fn open_tab(&self, position: Option<usize>, url_str: &str, title: &str) -> Option<TabId> {
+        self.open_tab_with_history(position, url_str, title, None)
+    }
+
+    /// [`open_tab`](Self::open_tab), with a saved history for the engine tab to take instead
+    /// of loading `url_str` as a new page.
+    fn open_tab_with_history(
+        &self,
+        position: Option<usize>,
+        url_str: &str,
+        title: &str,
+        history: Option<gosub_engine::tab::History>,
+    ) -> Option<TabId> {
         let Ok((render_mode, url)) = GosubAddressParser::parse(url_str) else {
             self.log("Cannot parse URL");
             return None;
@@ -5102,6 +5134,7 @@ impl BrowserWindow {
         };
         self.beacon.borrow_mut().bind_engine_tab(handle.tab_id, tab_id);
         tab.set_tab_handle(handle);
+        tab.set_saved_history(history.clone());
 
         let shell = Self::is_shell_rendered(&url);
         if shell {
@@ -5124,6 +5157,8 @@ impl BrowserWindow {
 
         if let Some(raw) = source_mode(&render_mode) {
             self.load_view_source(tab_id, &url, raw);
+        } else if let Some(history) = history.filter(|_| !shell) {
+            self.restore_engine_tab(tab_id, history);
         } else if !shell {
             self.navigate_engine_tab(tab_id, url.as_str());
         }

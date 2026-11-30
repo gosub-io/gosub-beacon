@@ -162,8 +162,7 @@ pub struct BeaconBrowser {
     forward: Vec<(beacon_core::tab::HistoryEntryId, url::Url)>,
     session: Vec<beacon_core::session::SessionTab>,
     /// What was last written to the session file, so the same thing is not written again.
-    /// `TabsChanged` also fires for a new title or favicon, and neither of those is a
-    /// session change.
+    /// `TabsChanged` also fires for a new favicon, which is not a session change.
     session_written: String,
 
     /// Hit tests the shell has asked for and the engine has not answered yet, and the last
@@ -567,6 +566,9 @@ impl BeaconBrowser {
                     url: tab.url().to_string(),
                     pinned: tab.is_pinned(),
                     active: Some(*id) == active,
+                    history: tab
+                        .tab_handle()
+                        .and_then(|h| beacon_core::session::tab_history(tab.url().as_str(), h.history(), tab.saved_history())),
                 })
             })
             .collect();
@@ -577,14 +579,10 @@ impl BeaconBrowser {
             return;
         }
 
-        // `TabsChanged` also fires for a new title and a new favicon, neither of which is a
-        // session change -- so a page that updates its title while loading would otherwise
-        // rewrite this file several times for nothing.
-        let fingerprint = session
-            .iter()
-            .map(|tab| format!("{}{}{}", u8::from(tab.active), u8::from(tab.pinned), tab.url))
-            .collect::<Vec<_>>()
-            .join("\n");
+        // `TabsChanged` also fires for a new favicon, which is not a session change, so only
+        // what the session keeps is compared. The shown entry's title is kept: a new one
+        // does rewrite the file.
+        let fingerprint = beacon_core::session::fingerprint(&session);
         if fingerprint == self.session_written {
             return;
         }
@@ -634,6 +632,12 @@ impl BeaconBrowser {
     /// Shared by `beacon_open_tab` and `beacon_reopen_closed_tab` so a reopened tab is in
     /// every respect an ordinary one.
     fn open_tab_at(&mut self, address: &str, position: Option<usize>) -> u64 {
+        self.open_tab_with_history(address, position, None)
+    }
+
+    /// [`open_tab_at`](Self::open_tab_at), with a saved history for the engine tab to take
+    /// instead of loading `address` as a new page.
+    fn open_tab_with_history(&mut self, address: &str, position: Option<usize>, history: Option<gosub_engine::tab::History>) -> u64 {
         let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse(address) else {
             return 0;
         };
@@ -647,6 +651,7 @@ impl BeaconBrowser {
             return 0;
         };
         tab.set_tab_handle(engine_handle.clone());
+        tab.set_saved_history(history.clone());
         tab.set_loading(true);
 
         let tab_id = tab.id();
@@ -654,7 +659,10 @@ impl BeaconBrowser {
         self.beacon.bind_engine_tab(engine_handle.tab_id, tab_id);
         self.beacon.mru_mut().insert_unused(tab_id);
 
-        self.load(tab_id, address);
+        match history.filter(|_| source_mode(&mode).is_none()) {
+            Some(history) => self.send_and_draw(tab_id, TabCommand::RestoreHistory { history }),
+            None => self.load(tab_id, address),
+        }
         self.handle_for(tab_id)
     }
 

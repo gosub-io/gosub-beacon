@@ -6,6 +6,9 @@ pub enum Message {
     /// Open a new tab in the background, and load a URL. Used for startup tabs, where the
     /// first URL should end up active rather than the last.
     OpenTab(String, String),
+    /// Open a tab of the previous session in the background: its address, or the history it
+    /// had when there is one.
+    OpenSessionTab(beacon_core::session::SessionTab),
     /// Open a new tab and switch to it. The explicit new-tab gesture (Ctrl+T, the + button)
     /// only; link-opening stays on `OpenTabRight`, which must not steal focus.
     OpenTabForeground(String, String),
@@ -40,6 +43,7 @@ impl Debug for Message {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
             Message::OpenTab(url, title) => write!(f, "OpenTab({} {})", url, title),
+            Message::OpenSessionTab(tab) => write!(f, "OpenSessionTab({})", tab.url),
             Message::OpenTabForeground(url, title) => write!(f, "OpenTabForeground({} {})", url, title),
             Message::OpenTabRight(tab_id, url, title) => write!(f, "OpenTabRight({:?}, {} {})", tab_id, url, title),
             Message::DuplicateTab(tab_id) => write!(f, "DuplicateTab({:?})", tab_id),
