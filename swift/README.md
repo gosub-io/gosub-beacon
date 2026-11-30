@@ -324,10 +324,6 @@ is identical on both.
   not a flat back list, so press-and-hold works on Forward and has nothing to show on Back.
   Address-bar completion is a separate thing and does work: it searches the visited pages
   store, which the engine fills on every `http` and `https` navigation.
-- View source fetches the page again, outside the engine, carrying no cookies and sharing no
-  cache with it, so the source of a page behind a login is the logged-out HTML. The engine
-  has no embedder-facing "fetch me this URL"; the stopgap lives in `beacon_core::fetch`, and
-  the GTK shell has the same limitation.
 - No downloads window, only the toolbar button's list: filename, progress, and click to
   open. The GTK shell's popover shows the same three things.
 - Marked text is accepted and dropped. A CJK composition commits correctly through

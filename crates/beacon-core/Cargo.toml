@@ -26,13 +26,15 @@ dirs.workspace = true
 jiff.workspace = true
 lazy_static.workspace = true
 log.workspace = true
-# One-shot fetch for `view-source:`, which cannot go through the engine -- see src/fetch.rs.
-reqwest.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
 tokio.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+# The cookie jar takes an `http::HeaderMap` of response headers.
+http.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The clock-tick rate `/proc` start times are counted in, for the Processes tab.
