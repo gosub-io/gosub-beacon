@@ -275,6 +275,8 @@ pub struct BrowserWindow {
     /// The picker a form control asked for, while it is up. Held so a second request closes
     /// the first rather than stacking windows over the page.
     picker: RefCell<Option<crate::picker::PickerHandle>>,
+    /// The bubble saying why the last submit was stopped, while it is up.
+    invalid_bubble: RefCell<Option<(TabId, Popover)>>,
 }
 
 /// Write a row property, but only when the value actually changed.
@@ -395,6 +397,7 @@ impl Default for BrowserWindow {
             bookmarks_bar_wanted: Cell::new(true),
             bookmark_opened: RefCell::new(HashMap::new()),
             picker: RefCell::new(None),
+            invalid_bubble: RefCell::new(None),
         }
     }
 }
@@ -3739,6 +3742,9 @@ impl BrowserWindow {
         //
         // Read before `mark_active` below, which is what makes the new tab the active one.
         let outgoing = self.active_tab_id().filter(|previous| *previous != tab_id);
+        if outgoing.is_some() {
+            self.hide_invalid(None);
+        }
         if let Some(previous) = outgoing {
             let handle = {
                 let manager = self.tab_manager.lock().unwrap();
@@ -4766,6 +4772,78 @@ impl BrowserWindow {
         self.refresh_downloads();
     }
 
+    /// Say why a submit was stopped, in a bubble under the control (`anchor`: its border box,
+    /// unzoomed CSS px). It takes no focus, so typing goes on into the control; it goes away
+    /// after a few seconds, when the next one comes, or when the page moves under it (see
+    /// [`Self::hide_invalid`]).
+    fn show_invalid(&self, tab_id: TabId, anchor: (f32, f32, f32, f32), message: &str) {
+        self.hide_invalid(None);
+        let Some(area) = self.render_areas.borrow().get(&tab_id).cloned() else {
+            return;
+        };
+        // A tab in the background has no area on screen to point at.
+        if !area.is_mapped() {
+            return;
+        }
+        let window = self.obj();
+        let zoom = self.tab_zoom.borrow().get(&tab_id).map_or(1.0, |z| z.get());
+        let (x, y, width, height) = anchor;
+        // The part of the control's box that is in view: a control half scrolled out still
+        // gets its bubble at the visible edge.
+        let clamp = |v: f32, max: i32| (f64::from(v) * zoom).clamp(0.0, f64::from(max));
+        let (left, right) = (clamp(x, area.width()), clamp(x + width, area.width()));
+        let (top, bottom) = (clamp(y, area.height()), clamp(y + height, area.height()));
+        let Some(origin) = area.compute_point(&*window, &Point::new(left as f32, top as f32)) else {
+            return;
+        };
+
+        let label = gtk4::Label::new(Some(message));
+        label.set_wrap(true);
+        label.set_max_width_chars(48);
+        let bubble = Popover::builder()
+            .child(&label)
+            .autohide(false)
+            .position(gtk4::PositionType::Bottom)
+            .build();
+        bubble.set_parent(&*window);
+        bubble.connect_closed(|bubble| {
+            let bubble = bubble.clone();
+            glib::idle_add_local_once(move || bubble.unparent());
+        });
+        bubble.set_pointing_to(Some(&gdk::Rectangle::new(
+            origin.x() as i32,
+            origin.y() as i32,
+            ((right - left) as i32).max(1),
+            ((bottom - top) as i32).max(1),
+        )));
+        bubble.popup();
+        *self.invalid_bubble.borrow_mut() = Some((tab_id, bubble.clone()));
+
+        let slot = self.obj().downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || {
+            let Some(window) = slot.upgrade() else {
+                return;
+            };
+            let mut current = window.imp().invalid_bubble.borrow_mut();
+            if current.as_ref().is_some_and(|(_, shown)| *shown == bubble) {
+                current.take();
+                bubble.popdown();
+            }
+        });
+    }
+
+    /// Take the invalid-form bubble down: `tab`'s, or whichever is up. A scroll, a zoom, a
+    /// load or a tab switch moves the control it points at; a key or a press on the page may.
+    fn hide_invalid(&self, tab: Option<TabId>) {
+        let mut current = self.invalid_bubble.borrow_mut();
+        if current.as_ref().is_some_and(|(shown, _)| tab.is_none_or(|t| t == *shown)) {
+            if let Some((_, bubble)) = current.take() {
+                drop(current);
+                bubble.popdown();
+            }
+        }
+    }
+
     /// Ask the user where to save `url` (native save dialog, prefilled with
     /// `suggested_name`), then start the engine download on `tab_id`'s handle.
     /// Open the picker a form control asked for, and report what is done with it.
@@ -5243,6 +5321,7 @@ impl BrowserWindow {
             let scroll_window = self.obj().clone();
             let scroll_tab_id = tab.id();
             scroll.connect_scroll(move |c, dx, dy| {
+                scroll_window.imp().hide_invalid(Some(scroll_tab_id));
                 // Ctrl+wheel zooms instead of scrolling, like every browser.
                 if c.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
                     scroll_window.imp().zoom_step(scroll_tab_id, if dy < 0.0 { 1 } else { -1 });
@@ -5295,6 +5374,9 @@ impl BrowserWindow {
             let click_window = self.obj().clone();
             let click_tab_id = tab.id();
             click.connect_pressed(move |g, _n, x, y| {
+                // A press may start a scrollbar drag, or move the focus: either way the bubble
+                // no longer points at what it is about, as other browsers take it down then.
+                click_window.imp().hide_invalid(Some(click_tab_id));
                 // Keys should go to the page after a click on it.
                 if let Some(widget) = g.widget() {
                     widget.grab_focus();
@@ -5424,6 +5506,9 @@ impl BrowserWindow {
             let error_window = self.obj().clone();
             let error_tab_id = tab.id();
             keys.connect_key_pressed(move |c, keyval, _keycode, state| {
+                // A key scrolls the page or edits the control; the bubble goes, and comes back
+                // with the next submit that still fails.
+                error_window.imp().hide_invalid(Some(error_tab_id));
                 if state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) {
                     return glib::Propagation::Proceed;
                 }
@@ -5699,6 +5784,7 @@ impl BrowserWindow {
                     }
                 }
             }
+            BeaconEvent::LoadingChanged(tab_id, true) => self.hide_invalid(Some(tab_id)),
             BeaconEvent::LoadingChanged(..) => {}
             // The address bar doubles as the progress bar (GtkEntry's fill).
             BeaconEvent::LoadProgress(tab_id, fraction) => {
@@ -5756,6 +5842,14 @@ impl BrowserWindow {
                 step,
                 ..
             } => self.open_picker(tab_id, kind, &value, min.as_deref(), max.as_deref(), step.as_deref()),
+            BeaconEvent::FormInvalid {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                message,
+            } => self.show_invalid(tab_id, (x, y, width, height), &message),
             BeaconEvent::Log(message) => self.log(&message),
         }
     }

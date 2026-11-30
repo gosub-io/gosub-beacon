@@ -102,6 +102,17 @@ pub enum BeaconEvent {
         max: Option<String>,
         step: Option<String>,
     },
+    /// A form submit was stopped: a control fails its constraints (`required`, `pattern`, a
+    /// length, a range). Nothing was sent and the control has the focus. Show `message` next to
+    /// the control's border box, in the same space as `PickerRequested`'s.
+    FormInvalid {
+        tab_id: TabId,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        message: String,
+    },
 
     /// A download was offered; the frontend should ask the user where to put it. `offer`
     /// goes back in `StartDownload` so the engine places the body it already spooled
