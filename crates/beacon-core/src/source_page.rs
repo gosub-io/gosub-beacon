@@ -8,7 +8,6 @@
 use gosub_engine::events::{EngineEvent, SourceBody, SourceToken, TabCommand};
 use gosub_engine::tab::{TabHandle, TabId};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// Token classes the highlighter distinguishes. Deliberately coarse: enough to make
@@ -138,10 +137,6 @@ fn emit_line(out: &mut String, spans: &[(Class, &str)]) {
     }
 }
 
-/// How long to keep waiting for the answer once the event stream has dropped events: the
-/// answer may have been among them.
-const LAGGED_WAIT: Duration = Duration::from_secs(30);
-
 /// Fetch `url` through `tab` and mark up what comes back as a source page.
 ///
 /// The two halves of `view-source:` in one place: where the bytes come from (the engine,
@@ -168,7 +163,7 @@ pub async fn load(
     .await
     .map_err(|e| format!("the tab is gone: {e:?}"))?;
 
-    page(url, highlighted, answer(events, token, tab.tab_id, LAGGED_WAIT).await?)
+    page(url, highlighted, answer(events, token, tab.tab_id).await?)
 }
 
 /// The source page for what came back, or why there is none: a status outside 2xx is an
@@ -182,33 +177,22 @@ fn page(url: &url::Url, highlighted: bool, source: SourceBody) -> Result<String,
     Ok(build(url.as_str(), &String::from_utf8_lossy(&source.body), highlighted))
 }
 
-/// Wait on `events` for the [`EngineEvent::SourceFetched`] carrying `token`; no longer than
-/// `lagged_wait` once events were dropped, and not past the end of `tab`, which may have
-/// dropped the command unread.
-async fn answer(
-    mut events: broadcast::Receiver<EngineEvent>,
-    token: SourceToken,
-    tab: TabId,
-    lagged_wait: Duration,
-) -> Result<SourceBody, String> {
-    let mut deadline = None;
+/// Wait on `events` for the [`EngineEvent::SourceFetched`] carrying `token`, and not past
+/// the end of `tab`, which may have dropped the command unread, or of the engine.
+///
+/// Dropped events do not end the wait. The answer may have been among them, but the fetch
+/// may as well still be running, and only the engine knows how long that can take: its
+/// timeouts, retries and connection queue all count. A wait whose answer was dropped lasts
+/// until the tab closes.
+async fn answer(mut events: broadcast::Receiver<EngineEvent>, token: SourceToken, tab: TabId) -> Result<SourceBody, String> {
     loop {
-        let next = match deadline {
-            Some(at) => match tokio::time::timeout_at(at, events.recv()).await {
-                Ok(next) => next,
-                Err(_) => return Err("the engine's answer was lost".into()),
-            },
-            None => events.recv().await,
-        };
-        match next {
+        match events.recv().await {
             Ok(EngineEvent::SourceFetched { token: t, result, .. }) if t == token => return result,
             Ok(EngineEvent::TabClosed { tab_id, .. } | EngineEvent::TabCrashed { tab_id, .. }) if tab_id == tab => {
                 return Err("the tab is gone".into());
             }
             Ok(_) => {}
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                deadline.get_or_insert_with(|| tokio::time::Instant::now() + lagged_wait);
-            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return Err("the engine has stopped".into()),
         }
     }
@@ -264,6 +248,7 @@ pub fn build(url: &str, source: &str, highlighted: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn tags_strings_and_comments_are_classified() {
@@ -323,7 +308,7 @@ mod tests {
         let (tx, rx) = broadcast::channel(8);
         tx.send(fetched(1, 200, "theirs")).unwrap();
         tx.send(fetched(2, 200, "ours")).unwrap();
-        let source = answer(rx, SourceToken(2), TabId::new(), LAGGED_WAIT).await.unwrap();
+        let source = answer(rx, SourceToken(2), TabId::new()).await.unwrap();
         assert_eq!(&source.body[..], b"ours");
     }
 
@@ -331,7 +316,7 @@ mod tests {
     async fn a_stopped_engine_is_an_error_not_a_wait() {
         let (tx, rx) = broadcast::channel::<EngineEvent>(8);
         drop(tx);
-        assert!(answer(rx, SourceToken(1), TabId::new(), LAGGED_WAIT).await.is_err());
+        assert!(answer(rx, SourceToken(1), TabId::new()).await.is_err());
     }
 
     /// A tab that closes may never have read the command: the wait ends with it. Another tab
@@ -344,7 +329,7 @@ mod tests {
         tx.send(EngineEvent::TabClosed { tab_id: theirs, zone_id }).unwrap();
         tx.send(EngineEvent::TabClosed { tab_id: ours, zone_id }).unwrap();
         tx.send(fetched(1, 200, "too late")).unwrap();
-        let wait = answer(rx, SourceToken(1), ours, LAGGED_WAIT);
+        let wait = answer(rx, SourceToken(1), ours);
         let result = tokio::time::timeout(Duration::from_secs(5), wait).await.expect("still waiting");
         assert_eq!(result.map(|s| s.status), Err("the tab is gone".into()));
         drop(tx);
@@ -356,19 +341,27 @@ mod tests {
             error: "boom".into(),
         };
         tx.send(crashed).unwrap();
-        assert!(answer(rx, SourceToken(1), ours, LAGGED_WAIT).await.is_err());
+        assert!(answer(rx, SourceToken(1), ours).await.is_err());
     }
 
-    /// The answer may have been among the events a lagging receiver lost, so the wait ends.
+    /// Dropped events do not end the wait: an answer that comes after them is still shown.
     #[tokio::test]
-    async fn a_lost_answer_ends_the_wait() {
+    async fn a_slow_answer_after_a_lag_still_arrives() {
         let (tx, rx) = broadcast::channel(1);
-        tx.send(fetched(1, 200, "lost")).unwrap();
-        tx.send(fetched(2, 200, "other")).unwrap();
-        let wait = answer(rx, SourceToken(1), TabId::new(), Duration::from_millis(50));
-        let result = tokio::time::timeout(Duration::from_secs(5), wait).await.expect("still waiting");
-        assert!(result.is_err());
-        drop(tx);
+        tx.send(fetched(1, 200, "theirs")).unwrap();
+        tx.send(fetched(2, 200, "theirs too")).unwrap();
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tx.send(fetched(3, 200, "ours")).unwrap();
+            tx
+        });
+        let wait = answer(rx, SourceToken(3), TabId::new());
+        let source = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("still waiting")
+            .unwrap();
+        assert_eq!(&source.body[..], b"ours");
+        drop(late.await);
     }
 
     #[test]
