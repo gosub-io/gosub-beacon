@@ -518,7 +518,7 @@ impl BeaconBrowser {
                         self.show_error_page(*tab_id, url.as_str(), error);
                     }
                 }
-                BeaconEvent::TabsChanged => self.save_session(),
+                BeaconEvent::TabsChanged => self.save_session(false),
                 _ => {}
             }
             self.pending.push(Outgoing::Core(event));
@@ -551,8 +551,9 @@ impl BeaconBrowser {
     ///
     /// Done here rather than asked of the shell: a session that only some frontends save is
     /// worse than none, and this layer already sees every change to the tab list. A private
-    /// browser writes nothing -- that is most of what makes it private.
-    fn save_session(&mut self) {
+    /// browser writes nothing -- that is most of what makes it private. Unless `always`, only
+    /// when that differs from what the file holds.
+    fn save_session(&mut self, always: bool) {
         if self.private {
             return;
         }
@@ -583,7 +584,7 @@ impl BeaconBrowser {
         // what the session keeps is compared. The shown entry's title is kept: a new one
         // does rewrite the file.
         let fingerprint = beacon_core::session::fingerprint(&session);
-        if fingerprint == self.session_written {
+        if fingerprint == self.session_written && !always {
             return;
         }
         self.session_written = fingerprint;
@@ -938,7 +939,10 @@ fn last_error(field: impl FnOnce(&StartupError) -> Option<String>) -> *mut c_cha
 #[no_mangle]
 pub unsafe extern "C" fn beacon_free(browser: *mut BeaconBrowser) {
     if !browser.is_null() {
-        let browser = *unsafe { Box::from_raw(browser) };
+        let mut browser = *unsafe { Box::from_raw(browser) };
+        // A scroll fires no `TabsChanged`, so where each page was scrolled to is written
+        // here, while the engine still knows it.
+        browser.save_session(true);
         let BeaconBrowser { engine, .. } = browser;
         // `shutdown` blocks on the runtime, and blocking inside one panics: a host calling
         // this from a Tokio task would abort. A thread of its own is inside none.
