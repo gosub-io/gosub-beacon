@@ -259,9 +259,13 @@ mod tests {
     #[test]
     fn a_window_without_tabs_is_not_written() {
         let windows = vec![vec![], vec![tab("https://a.example/", false, true)], vec![]];
+        // Compared as JSON: the key order is serde_json's, and differs with `preserve_order`.
+        let written = serialize(&windows);
+        let (header, body) = written.split_once('\n').unwrap();
+        assert_eq!(header, V3);
         assert_eq!(
-            serialize(&windows),
-            "# gosub-beacon session v3\n{\"windows\":[[{\"url\":\"https://a.example/\",\"pinned\":false,\"active\":true}]]}\n"
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({ "windows": [[{ "url": "https://a.example/", "pinned": false, "active": true }]] })
         );
     }
 
