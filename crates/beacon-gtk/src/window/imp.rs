@@ -86,6 +86,9 @@ pub struct BrowserWindow {
 
     #[template_child]
     pub tab_scroller: TemplateChild<ScrolledWindow>,
+    /// The empty end of the tab row, past the new-tab button: room the chips may grow into.
+    #[template_child]
+    pub tab_row_spare: TemplateChild<gtk4::DrawingArea>,
     /// Row 2 (the tab strip's row) and row 3 (the nav toolbar). Held so fullscreen can
     /// hide the whole chrome, not just the header bar.
     #[template_child]
@@ -309,6 +312,7 @@ impl Default for BrowserWindow {
             headerbar: TemplateChild::default(),
             tab_strip: TemplateChild::default(),
             tab_scroller: TemplateChild::default(),
+            tab_row_spare: TemplateChild::default(),
             tab_row: TemplateChild::default(),
             nav_toolbar: TemplateChild::default(),
             content_stack: TemplateChild::default(),
@@ -3414,6 +3418,8 @@ impl BrowserWindow {
 
     /// Re-share the strip width whenever the viewport resizes. The horizontal adjustment's
     /// page size *is* the viewport width, and unlike the widget there is a signal for it.
+    /// The viewport only grows when the chips do, so a wider window shows up as a wider
+    /// spare area at the end of the row instead; that has its own hook.
     ///
     /// Also makes the wheel scroll the strip. A `ScrolledWindow` whose vertical policy is
     /// `never` does NOT fold a vertical wheel delta into horizontal motion by itself, so
@@ -3422,6 +3428,10 @@ impl BrowserWindow {
     fn setup_tab_strip_sizing(&self) {
         let window = self.obj().clone();
         self.tab_scroller.hadjustment().connect_page_size_notify(move |_| {
+            window.imp().relayout_tab_strip();
+        });
+        let window = self.obj().clone();
+        self.tab_row_spare.connect_resize(move |_, _, _| {
             window.imp().relayout_tab_strip();
         });
 
@@ -3479,8 +3489,10 @@ impl BrowserWindow {
     /// width stops shrinking and the strip scrolls instead, which is where
     /// `scroll_active_chip_into_view` takes over.
     fn relayout_tab_strip(&self) {
-        let avail = self.tab_scroller.width();
-        if avail <= 0 {
+        // The scroller is only as wide as the chips, so the room they have is the scroller
+        // plus the spare area past the new-tab button.
+        let avail = self.tab_scroller.width() + self.tab_row_spare.width();
+        if self.tab_scroller.width() <= 0 {
             return; // not allocated yet; the resize hook will call us again
         }
 
