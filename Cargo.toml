@@ -22,6 +22,8 @@ gosub_engine = { path = "../gosub-engine/crates/gosub_engine", default-features 
     "sqlcipher-vendored-openssl",
     "timing",
 ] }
+# The settings schema types gosub_engine does not re-export (kinds, choices, byte sizes).
+gosub_config = { path = "../gosub-engine/crates/gosub_config" }
 gosub_render_pipeline = { path = "../gosub-engine/crates/gosub_render_pipeline" }
 gosub_shared = { path = "../gosub-engine/crates/gosub_shared" }
 gosub_renderer_skia = { path = "../gosub-engine/crates/gosub_renderer_skia" }

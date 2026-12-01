@@ -528,20 +528,23 @@ fn zone_jar<C: BeaconConfig>(
 const BEACON_PAGES: &str = "useragent.general.beacon_pages";
 
 /// Beacon's settings, merged into the engine's store under `useragent`.
-fn beacon_settings() -> gosub_engine::Config {
+pub(crate) fn beacon_settings() -> gosub_engine::Config {
     gosub_engine::Config::new(vec![
         gosub_engine::SettingInfo {
-            key: "general.homepage".to_string(),
-            description: "Page the Home button navigates to.".to_string(),
-            default: gosub_engine::Setting::String("gosub://home".to_string()),
-            constraint: None,
+            label: Some("Home page".to_string()),
+            ..gosub_engine::SettingInfo::new(
+                "general.homepage",
+                "Page the Home button navigates to.",
+                gosub_engine::Setting::String("gosub://home".to_string()),
+            )
         },
         gosub_engine::SettingInfo {
-            key: "general.beacon_pages".to_string(),
-            description: "Show Beacon's own gosub://home, gosub://help and page-not-found; off shows the engine's built-in ones."
-                .to_string(),
-            default: gosub_engine::Setting::Bool(true),
-            constraint: None,
+            label: Some("Beacon pages".to_string()),
+            ..gosub_engine::SettingInfo::new(
+                "general.beacon_pages",
+                "Show Beacon's own gosub://home, gosub://help and page-not-found; off shows the engine's built-in ones.",
+                gosub_engine::Setting::Bool(true),
+            )
         },
     ])
 }
@@ -634,12 +637,11 @@ mod tests {
     }
 
     fn settings_with_ua_schema() -> gosub_engine::Config {
-        let settings = gosub_engine::Config::new(vec![gosub_engine::SettingInfo {
-            key: "net.user_agent".to_string(),
-            description: String::new(),
-            default: gosub_engine::Setting::String(String::new()),
-            constraint: None,
-        }]);
+        let settings = gosub_engine::Config::new(vec![gosub_engine::SettingInfo::new(
+            "net.user_agent",
+            "",
+            gosub_engine::Setting::String(String::new()),
+        )]);
         settings.set_storage(Box::new(gosub_engine::config_storage::MemoryStorageAdapter::new()));
         settings
     }

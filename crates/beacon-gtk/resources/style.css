@@ -221,16 +221,52 @@ list.config-list {
 list.config-list > row {
     border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
 }
+label.config-group {
+    padding: 16px 16px 4px 16px;
+    font-size: 14px;
+    font-weight: bold;
+}
 grid.config-row {
-    padding: 8px 16px;
+    padding: 10px 16px;
+}
+label.config-name {
+    font-size: 13px;
 }
 label.config-key {
     font-family: monospace;
     font-size: 13px;
 }
+label.config-key.under-name {
+    font-size: 11px;
+    opacity: 0.6;
+}
+label.config-name.modified,
 label.config-key.modified {
     font-weight: bold;
     color: @accent_color;
+}
+box.config-value {
+    margin: 4px 0;
+}
+label.config-unit,
+label.config-special {
+    font-size: 12px;
+    opacity: 0.7;
+}
+label.config-special {
+    font-style: italic;
+}
+label.config-restart {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: @warning_color;
+    background: alpha(@warning_color, 0.12);
+}
+label.config-choice {
+    font-size: 12px;
+    font-style: italic;
+    opacity: 0.75;
 }
 label.config-type {
     font-size: 11px;
