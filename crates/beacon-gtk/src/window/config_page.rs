@@ -1,41 +1,95 @@
 //! `gosub://config` — an `about:config`-style editor for the engine's settings store.
 //!
-//! Shell-rendered (GTK widgets) because the engine cannot do forms yet. Settings come in
-//! the groups and rows of `beacon_core::settings_layout`, several to a row where they
-//! belong together. Each shows its label (the key under it), its type, an editor matched
-//! to its type, kind and constraint (switch, dropdown, color button, spin button or
-//! entry), its unit and its description. Edits go straight into the store; the title
-//! turns bold once the value differs from the schema default, and a reset button restores
-//! the default. Settings the engine reads once (the schema's `restart`) are marked, as a
-//! change to them only shows after a restart.
+//! Shell-rendered (GTK widgets) because the engine cannot do forms yet. A table of
+//! settings: each row holds the setting, an editor matched to its type, kind and constraint
+//! (switch, dropdown, color button, spin button or entry), its type and a reset button. The
+//! simple view lists the everyday groups of `settings_layout` by label; the advanced view
+//! lists every key, grouped by section. The header filters by text, by type and to changed
+//! keys only. The panel on the right describes the selected setting: what it does, its
+//! default, what each choice means, whether a change needs a restart and, for the font
+//! settings, a preview. Lists are edited there, an item at a time. Edits go straight into
+//! the store.
 
-use beacon_core::settings::{self, parse_color, parse_size, SettingKind, SettingRow};
-use beacon_core::settings_layout;
+use beacon_core::settings::{self, font_preview, parse_color, parse_size, SettingKind, SettingRow};
+use beacon_core::settings_layout::{self, section};
 use gosub_engine::{Config, Setting, SettingInfo};
 use gtk4::prelude::*;
-use gtk4::{gdk, glib, Widget};
-use std::rc::Rc;
+use gtk4::{gdk, glib, pango, Widget};
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 
-/// Build the config page for `config`. Rows are (re)built on every filter change so the
-/// list always reflects the store.
+/// The type filter's first entry, which lets every type through.
+const ANY_TYPE: &str = "Any";
+
+const PREVIEW_TEXT: &str = "The quick brown fox jumps over the lazy dog.";
+
+/// The widget name of the list editor's add field, so a rebuilt panel can focus it again.
+const LIST_ADD: &str = "config-list-add";
+
+struct Page {
+    config: Config,
+    /// Active for the simple view, off for the advanced one.
+    simple: gtk4::ToggleButton,
+    search: gtk4::SearchEntry,
+    modified_only: gtk4::CheckButton,
+    types: gtk4::DropDown,
+    /// The type filter's entries, [`ANY_TYPE`] first.
+    type_names: Vec<&'static str>,
+    count: gtk4::Label,
+    list: gtk4::ListBox,
+    detail: gtk4::Box,
+    rows: RefCell<Vec<Row>>,
+    selected: RefCell<Option<String>>,
+}
+
+/// A setting's line in the table.
+struct Row {
+    widget: gtk4::ListBoxRow,
+    key: String,
+    /// Puts a value in the line's editor and the store; false when the store refuses it.
+    apply: Rc<dyn Fn(&Setting) -> bool>,
+}
+
+/// Build the config page for `config`.
 pub fn build(config: Config) -> Widget {
-    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    page.set_hexpand(true);
-    page.set_vexpand(true);
-    page.add_css_class("config-page");
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    root.add_css_class("config-page");
 
-    // Header: title + search.
     let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     header.add_css_class("config-header");
-    let title = gtk4::Label::new(Some("Advanced settings"));
+    let title = gtk4::Label::new(Some("Settings"));
     title.add_css_class("config-title");
-    title.set_halign(gtk4::Align::Start);
     header.append(&title);
+    let views = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    views.add_css_class("linked");
+    let simple = gtk4::ToggleButton::with_label("Simple");
+    let advanced = gtk4::ToggleButton::with_label("Advanced");
+    advanced.set_group(Some(&simple));
+    simple.set_active(true);
+    views.append(&simple);
+    views.append(&advanced);
+    header.append(&views);
     let search = gtk4::SearchEntry::new();
     search.set_placeholder_text(Some("Filter settings"));
     search.set_hexpand(true);
     header.append(&search);
-    page.append(&header);
+    let count = gtk4::Label::new(None);
+    count.add_css_class("config-count");
+    header.append(&count);
+    let modified_only = gtk4::CheckButton::with_label("Modified only");
+    header.append(&modified_only);
+    let type_label = gtk4::Label::new(Some("Type"));
+    header.append(&type_label);
+    let mut type_names: Vec<&'static str> = settings::rows(&config, "").iter().map(SettingRow::type_name).collect();
+    type_names.sort_unstable();
+    type_names.dedup();
+    type_names.insert(0, ANY_TYPE);
+    let types = gtk4::DropDown::from_strings(&type_names);
+    type_label.set_mnemonic_widget(Some(&types));
+    header.append(&types);
+    root.append(&header);
 
     let notice = gtk4::Label::new(Some(
         "Changes apply to the running engine; settings marked \"restart\" take effect after a restart.",
@@ -43,224 +97,740 @@ pub fn build(config: Config) -> Widget {
     notice.add_css_class("config-notice");
     notice.set_halign(gtk4::Align::Start);
     notice.set_wrap(true);
-    page.append(&notice);
+    root.append(&notice);
 
-    let groups = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    let scroller = gtk4::ScrolledWindow::builder()
+    let body = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    body.set_vexpand(true);
+    let list = gtk4::ListBox::new();
+    list.set_selection_mode(gtk4::SelectionMode::Single);
+    list.add_css_class("config-table");
+    let none = gtk4::Label::new(Some("No setting matches the filter."));
+    none.add_css_class("config-notice");
+    list.set_placeholder(Some(&none));
+    let table = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
-        .vexpand(true)
-        .child(&groups)
+        .hexpand(true)
+        .child(&list)
         .build();
-    page.append(&scroller);
+    body.append(&table);
 
-    populate(&groups, &config, "");
-    search.connect_search_changed({
-        let groups = groups.clone();
-        let config = config.clone();
-        move |entry| populate(&groups, &config, entry.text().as_str())
+    let detail = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    detail.add_css_class("config-detail");
+    let aside = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .width_request(320)
+        .hexpand(false)
+        .child(&detail)
+        .build();
+    aside.add_css_class("config-aside");
+    body.append(&aside);
+    root.append(&body);
+
+    let page = Rc::new(Page {
+        config,
+        simple,
+        search,
+        modified_only,
+        types,
+        type_names,
+        count,
+        list,
+        detail,
+        rows: RefCell::new(Vec::new()),
+        selected: RefCell::new(None),
+    });
+    page.populate();
+    page.show_detail();
+
+    let weak = Rc::downgrade(&page);
+    page.simple.connect_toggled({
+        let weak = weak.clone();
+        move |_| with(&weak, Page::populate)
+    });
+    page.search.connect_search_changed({
+        let weak = weak.clone();
+        move |_| with(&weak, Page::populate)
+    });
+    page.modified_only.connect_toggled({
+        let weak = weak.clone();
+        move |_| with(&weak, Page::populate)
+    });
+    page.types.connect_selected_notify({
+        let weak = weak.clone();
+        move |_| with(&weak, Page::populate)
+    });
+    page.list.connect_row_selected(move |_, widget| {
+        with(&weak, |page| {
+            let key = widget.and_then(|w| page.rows.borrow().iter().find(|r| r.widget == *w).map(|r| r.key.clone()));
+            *page.selected.borrow_mut() = key;
+            page.show_detail();
+        })
     });
 
-    page.upcast::<Widget>()
+    // Every handler holds the page weakly; the page lives as long as its widgets.
+    root.connect_destroy(move |_| {
+        let _ = &page;
+    });
+    root.upcast()
 }
 
-/// Rebuild the groups: every key when `filter` is empty, otherwise keys or labels
-/// containing `filter` (case-insensitive substring; a `*` makes it a key pattern instead).
-fn populate(groups: &gtk4::Box, config: &Config, filter: &str) {
-    while let Some(child) = groups.first_child() {
-        groups.remove(&child);
+fn with(page: &Weak<Page>, f: impl FnOnce(&Rc<Page>)) {
+    if let Some(page) = page.upgrade() {
+        f(&page);
     }
+}
 
-    let arranged = settings_layout::arrange(settings::rows(config, filter));
-    if arranged.is_empty() {
-        let none = gtk4::Label::new(Some("No setting matches the filter."));
-        none.add_css_class("config-notice");
-        none.set_halign(gtk4::Align::Start);
-        groups.append(&none);
-    }
-    for group in arranged {
-        let heading = gtk4::Label::new(Some(&group.title));
-        heading.add_css_class("config-group");
-        heading.set_halign(gtk4::Align::Start);
-        groups.append(&heading);
-
-        let list = gtk4::ListBox::new();
-        list.set_selection_mode(gtk4::SelectionMode::None);
-        list.add_css_class("config-list");
-        for settings in group.rows {
-            list.append(&build_row(config, settings));
+impl Page {
+    fn type_filter(&self) -> Option<&'static str> {
+        match self.types.selected() as usize {
+            0 => None,
+            i => self.type_names.get(i).copied(),
         }
-        groups.append(&list);
-    }
-}
-
-/// How many settings sit side by side in a row of `n`: all of them up to three, four as a
-/// 2x2 block, and more three to a line.
-fn columns(n: usize) -> usize {
-    match n {
-        0..=3 => n,
-        4 => 2,
-        _ => 3,
-    }
-}
-
-/// One row of the layout: its settings in a grid of equal columns.
-fn build_row(config: &Config, settings: Vec<SettingRow>) -> gtk4::ListBoxRow {
-    let row = gtk4::ListBoxRow::new();
-    row.set_activatable(false);
-    let grid = gtk4::Grid::new();
-    grid.set_column_spacing(24);
-    grid.set_row_spacing(12);
-    grid.set_column_homogeneous(true);
-    grid.add_css_class("config-row");
-
-    let columns = columns(settings.len()).max(1);
-    for (i, setting) in settings.into_iter().enumerate() {
-        let cell = build_cell(config.clone(), setting);
-        grid.attach(&cell, (i % columns) as i32, (i / columns) as i32, 1, 1);
     }
 
-    row.set_child(Some(&grid));
-    row
-}
+    /// Rebuild the table from the store and the filters, keeping the selection when the
+    /// selected key is still listed.
+    fn populate(self: &Rc<Self>) {
+        let keep = self.selected.borrow().clone();
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        self.rows.borrow_mut().clear();
 
-/// One setting: title (its label, or its key), key, restart marker, type, reset, then the
-/// editor with its unit and the name of a special value, then the description and what the
-/// chosen choice does.
-fn build_cell(config: Config, row: SettingRow) -> Widget {
-    let SettingRow { info, current } = row;
-    let cell = gtk4::Grid::new();
-    cell.set_column_spacing(8);
-    cell.set_row_spacing(2);
-    cell.set_valign(gtk4::Align::Start);
-    cell.add_css_class("config-cell");
+        let filter = self.search.text().to_string();
+        let simple = self.simple.is_active();
+        let groups = |rows: Vec<SettingRow>| {
+            if simple {
+                simple_groups(rows)
+            } else {
+                sections(rows)
+            }
+        };
+        let total: usize = groups(settings::rows(&self.config, "")).iter().map(|(_, rows)| rows.len()).sum();
+        let shown = groups(visible(
+            settings::rows(&self.config, &filter),
+            self.modified_only.is_active(),
+            self.type_filter(),
+        ));
+        let count: usize = shown.iter().map(|(_, rows)| rows.len()).sum();
+        self.count.set_text(&format!("{count} of {total}"));
 
-    let title = gtk4::Label::new(Some(info.label.as_deref().unwrap_or(&info.key)));
-    title.set_halign(gtk4::Align::Start);
-    title.set_hexpand(true);
-    title.set_xalign(0.0);
-    title.set_wrap(true);
-    title.set_selectable(true);
-    title.add_css_class(if info.label.is_some() { "config-name" } else { "config-key" });
-    if current != info.default {
-        title.add_css_class("modified");
+        for (title, rows) in shown {
+            let heading = gtk4::Label::new(Some(&format!("{title} · {}", rows.len())));
+            heading.add_css_class("config-group");
+            heading.set_halign(gtk4::Align::Start);
+            let row = gtk4::ListBoxRow::new();
+            row.set_selectable(false);
+            row.set_activatable(false);
+            row.set_focusable(false);
+            row.add_css_class("config-heading");
+            row.set_child(Some(&heading));
+            self.list.append(&row);
+
+            for setting in rows {
+                let row = self.build_row(setting, &filter, simple);
+                self.list.append(&row.widget);
+                self.rows.borrow_mut().push(row);
+            }
+        }
+
+        let again = keep.and_then(|key| self.rows.borrow().iter().find(|r| r.key == key).map(|r| r.widget.clone()));
+        match again {
+            Some(widget) => self.list.select_row(Some(&widget)),
+            None => {
+                *self.selected.borrow_mut() = None;
+                self.show_detail();
+            }
+        }
     }
-    cell.attach(&title, 0, 0, 1, 1);
 
-    let badges = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    badges.set_valign(gtk4::Align::Center);
-    if info.restart {
-        let restart = gtk4::Label::new(Some("restart"));
-        restart.add_css_class("config-restart");
-        restart.set_tooltip_text(Some("Read once; a change takes effect after a restart"));
-        badges.append(&restart);
-    }
-    let type_label = gtk4::Label::new(Some(info.kind.map_or_else(|| info.default.type_name(), SettingKind::name)));
-    type_label.add_css_class("config-type");
-    badges.append(&type_label);
-    cell.attach(&badges, 1, 0, 1, 1);
+    /// One line of the table: key (its label in the simple view) with its badges, editor,
+    /// type, reset.
+    fn build_row(self: &Rc<Self>, setting: SettingRow, filter: &str, simple: bool) -> Row {
+        let type_name = setting.type_name();
+        let SettingRow { info, current } = setting;
+        let modified = current != info.default;
 
-    let reset = gtk4::Button::from_icon_name("edit-undo-symbolic");
-    reset.set_has_frame(false);
-    reset.set_tooltip_text(Some("Reset to default"));
-    reset.set_sensitive(current != info.default);
-    reset.add_css_class("config-reset");
-    cell.attach(&reset, 2, 0, 1, 1);
+        let widget = gtk4::ListBoxRow::new();
+        widget.set_activatable(false);
+        if modified {
+            widget.add_css_class("modified");
+        }
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        line.add_css_class("config-line");
 
-    let mut line = 1;
-    if info.label.is_some() {
-        let key = gtk4::Label::new(Some(&info.key));
-        key.set_halign(gtk4::Align::Start);
+        let key_column = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        key_column.set_hexpand(true);
+        let key = gtk4::Label::new(None);
+        match (&info.label, simple) {
+            (Some(label), true) => {
+                key.set_markup(&match_markup(label, filter));
+                key.add_css_class("config-name");
+            }
+            _ => {
+                key.set_markup(&key_markup(&info.key, filter));
+                key.add_css_class("config-key");
+            }
+        }
         key.set_xalign(0.0);
-        key.set_wrap(true);
-        key.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        key.set_selectable(true);
-        key.add_css_class("config-key");
-        key.add_css_class("under-name");
-        cell.attach(&key, 0, line, 3, 1);
-        line += 1;
-    }
-
-    let value_line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    value_line.add_css_class("config-value");
-    cell.attach(&value_line, 0, line, 3, 1);
-    line += 1;
-
-    let desc = gtk4::Label::new(Some(&info.description));
-    desc.set_halign(gtk4::Align::Start);
-    desc.set_wrap(true);
-    desc.set_xalign(0.0);
-    desc.add_css_class("config-desc");
-    cell.attach(&desc, 0, line, 3, 1);
-    line += 1;
-
-    // What the chosen value of an enum does, under the description; hidden when the
-    // schema does not say.
-    let choice = gtk4::Label::new(None);
-    choice.set_halign(gtk4::Align::Start);
-    choice.set_wrap(true);
-    choice.set_xalign(0.0);
-    choice.add_css_class("config-choice");
-    cell.attach(&choice, 0, line, 3, 1);
-
-    let special = gtk4::Label::new(None);
-    special.add_css_class("config-special");
-    let notes = {
-        let info = info.clone();
-        let special = special.clone();
-        let choice = choice.clone();
-        move |value: &Setting| {
-            special.set_text(info.special_name(value).unwrap_or(""));
-            let described = info.choice(&value.value_string()).and_then(|c| c.description.as_deref());
-            choice.set_text(described.unwrap_or(""));
-            choice.set_visible(described.is_some());
+        key.set_hexpand(true);
+        key.set_ellipsize(pango::EllipsizeMode::End);
+        key.set_tooltip_text(Some(&match &info.label {
+            Some(label) => format!("{label}\n{}", info.key),
+            None => info.key.clone(),
+        }));
+        key_column.append(&key);
+        let modified_badge = gtk4::Label::new(Some("modified"));
+        modified_badge.add_css_class("config-badge");
+        modified_badge.add_css_class("config-modified");
+        modified_badge.set_visible(modified);
+        modified_badge.set_valign(gtk4::Align::Center);
+        key_column.append(&modified_badge);
+        if info.restart {
+            let restart = gtk4::Label::new(Some("restart"));
+            restart.add_css_class("config-badge");
+            restart.add_css_class("config-restart");
+            restart.set_tooltip_text(Some("Read once; a change takes effect after a restart"));
+            restart.set_valign(gtk4::Align::Center);
+            key_column.append(&restart);
         }
-    };
-    notes(&current);
+        line.append(&key_column);
 
-    // The value editor + the closure that pushes an edit into the store and updates the
-    // cell's modified/reset state. Setting a value equal to the default removes the
-    // override instead, so the persisted store only ever holds real customizations.
-    let on_change: Rc<dyn Fn(Setting) -> bool> = Rc::new({
-        let key = info.key.clone();
-        let default = info.default.clone();
-        let title = title.clone();
-        let reset = reset.clone();
-        move |value: Setting| {
-            if !settings::set(&config, &key, value.clone()) {
+        let value_column = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        value_column.add_css_class("config-value");
+        value_column.set_width_request(300);
+        value_column.set_hexpand(false);
+        line.append(&value_column);
+
+        let type_column = gtk4::Label::new(Some(type_name));
+        type_column.add_css_class("config-type");
+        type_column.set_width_request(80);
+        type_column.set_xalign(0.0);
+        type_column.set_visible(!simple);
+        line.append(&type_column);
+
+        let reset_column = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        reset_column.set_width_request(36);
+        let reset = gtk4::Button::from_icon_name("edit-undo-symbolic");
+        reset.set_tooltip_text(Some("Reset to default"));
+        reset.add_css_class("config-reset");
+        reset.set_visible(modified);
+        reset_column.append(&reset);
+        line.append(&reset_column);
+        widget.set_child(Some(&line));
+
+        let special = gtk4::Label::new(info.special_name(&current));
+        special.add_css_class("config-special");
+
+        // Pushes an edit into the store and updates the line, and the panel when this key is
+        // the one it shows. Setting a value equal to the default removes the override
+        // instead, so the persisted store only ever holds real customizations.
+        let on_change: Rc<dyn Fn(Setting) -> bool> = Rc::new({
+            let page = Rc::downgrade(self);
+            let info = info.clone();
+            let widget = widget.clone();
+            let reset = reset.clone();
+            let special = special.clone();
+            move |value: Setting| {
+                let Some(page) = page.upgrade() else {
+                    return false;
+                };
+                if !settings::set(&page.config, &info.key, value.clone()) {
+                    return false;
+                }
+                let modified = value != info.default;
+                if modified {
+                    widget.add_css_class("modified");
+                } else {
+                    widget.remove_css_class("modified");
+                }
+                modified_badge.set_visible(modified);
+                reset.set_visible(modified);
+                special.set_text(info.special_name(&value).unwrap_or(""));
+                if page.selected.borrow().as_deref() == Some(info.key.as_str()) {
+                    // Later: the edit may come from a widget in the panel being rebuilt.
+                    let page = Rc::downgrade(&page);
+                    glib::idle_add_local_once(move || with(&page, |page| page.show_detail()));
+                }
+                true
+            }
+        });
+
+        let (editor, set_editor_value) = if is_list(&info) {
+            self.list_summary(&widget, &current)
+        } else {
+            build_editor(&info, &current, on_change.clone())
+        };
+        editor.set_valign(gtk4::Align::Center);
+        value_column.append(&editor);
+        if let Some(unit) = &info.unit {
+            let unit = gtk4::Label::new(Some(unit));
+            unit.add_css_class("config-unit");
+            value_column.append(&unit);
+        }
+        value_column.append(&special);
+
+        let apply: Rc<dyn Fn(&Setting) -> bool> = Rc::new(move |value: &Setting| {
+            if !on_change(value.clone()) {
                 return false;
             }
-            let modified = value != default;
-            if modified {
-                title.add_css_class("modified");
-            } else {
-                title.remove_css_class("modified");
-            }
-            reset.set_sensitive(modified);
-            notes(&value);
+            set_editor_value(value);
             true
-        }
-    });
+        });
+        reset.connect_clicked({
+            let apply = apply.clone();
+            let default = info.default.clone();
+            move |_| {
+                apply(&default);
+            }
+        });
 
-    let (editor, set_editor_value) = build_editor(&info, &current, on_change.clone());
-    editor.set_valign(gtk4::Align::Center);
-    value_line.append(&editor);
-    if let Some(unit) = &info.unit {
-        let unit = gtk4::Label::new(Some(unit));
-        unit.add_css_class("config-unit");
-        value_line.append(&unit);
+        // Working in a row's editor selects the row, so the panel follows the keyboard.
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_enter({
+            let list = self.list.clone();
+            let widget = widget.clone();
+            move |_| {
+                if !widget.is_selected() {
+                    list.select_row(Some(&widget));
+                }
+            }
+        });
+        widget.add_controller(focus);
+
+        Row {
+            widget,
+            key: info.key,
+            apply,
+        }
     }
-    value_line.append(&special);
 
-    reset.connect_clicked({
-        let default = info.default.clone();
-        move |_| {
-            set_editor_value(&default);
-            on_change(default.clone());
+    /// A list's value column: its items in one line, and a button that opens the list in
+    /// the panel.
+    fn list_summary(self: &Rc<Self>, widget: &gtk4::ListBoxRow, current: &Setting) -> (Widget, EditorSetter) {
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let summary = gtk4::Label::new(Some(&list_text(current)));
+        summary.add_css_class("config-list-summary");
+        summary.set_xalign(0.0);
+        summary.set_hexpand(true);
+        summary.set_ellipsize(pango::EllipsizeMode::End);
+        // An ellipsized label still asks for its whole text; keep it inside the column.
+        summary.set_max_width_chars(24);
+        line.append(&summary);
+        let edit = gtk4::Button::with_label("Edit");
+        edit.set_tooltip_text(Some("Edit the list in the panel"));
+        edit.connect_clicked({
+            let list = self.list.clone();
+            let widget = widget.clone();
+            move |_| list.select_row(Some(&widget))
+        });
+        line.append(&edit);
+        let setter = Box::new(move |v: &Setting| summary.set_text(&list_text(v)));
+        (line.upcast(), setter)
+    }
+
+    /// Fill the panel with the selected key, or a hint when nothing is selected.
+    fn show_detail(&self) {
+        // Removing the focused widget leaves GTK pointing at a dead one. Let go of it first,
+        // and come back to the add field when that is where it was.
+        let root = self.detail.root();
+        let focus = root.as_ref().and_then(|r| r.focus()).filter(|f| f.is_ancestor(&self.detail));
+        let adding = focus
+            .as_ref()
+            .is_some_and(|f| f.ancestor(gtk4::Entry::static_type()).is_some_and(|e| e.widget_name() == LIST_ADD));
+        if let (Some(root), Some(_)) = (&root, &focus) {
+            root.set_focus(None::<&Widget>);
         }
-    });
+        self.show_detail_content();
+        if adding {
+            if let Some(entry) = find_named(self.detail.upcast_ref(), LIST_ADD) {
+                entry.grab_focus();
+            }
+        }
+    }
 
-    cell.upcast()
+    fn show_detail_content(&self) {
+        while let Some(child) = self.detail.first_child() {
+            self.detail.remove(&child);
+        }
+        let key = self.selected.borrow().clone();
+        let Some(row) = key.and_then(|key| settings::rows(&self.config, &key).into_iter().find(|r| r.info.key == key)) else {
+            let hint = gtk4::Label::new(Some("Select a setting to see what it does."));
+            hint.add_css_class("config-notice");
+            hint.set_wrap(true);
+            hint.set_xalign(0.0);
+            self.detail.append(&hint);
+            return;
+        };
+
+        let text = |text: &str, class: &str| {
+            let label = gtk4::Label::new(Some(text));
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            // A wrapping label asks for its whole text as one line; this keeps the panel narrow.
+            label.set_max_width_chars(36);
+            label.add_css_class(class);
+            label
+        };
+        if row.info.label.is_some() {
+            self.detail.append(&text(row.title(), "config-detail-title"));
+        }
+        let key = text(&row.info.key, "config-key");
+        key.set_wrap_mode(pango::WrapMode::WordChar);
+        key.set_selectable(true);
+        self.detail.append(&key);
+        self.detail.append(&text(&row.info.description, "config-desc"));
+
+        let with_unit = |value: &Setting| {
+            let mut shown = if is_list(&row.info) {
+                list_text(value)
+            } else {
+                settings::value_text(&row.info, value)
+            };
+            if let Some(unit) = &row.info.unit {
+                shown = format!("{shown} {unit}");
+            }
+            if let Some(name) = row.info.special_name(value) {
+                shown = format!("{shown} ({name})");
+            }
+            shown
+        };
+        let mut facts = vec![
+            ("Type", row.type_name().to_string()),
+            ("Current", with_unit(&row.current)),
+            ("Default", with_unit(&row.info.default)),
+        ];
+        if let Some(allowed) = row.constraint().filter(|_| row.choices().is_none()) {
+            facts.push(("Allowed", allowed));
+        }
+        let applies = if row.needs_restart() { "After a restart" } else { "At once" };
+        facts.push(("Applies", applies.to_string()));
+        facts.push(("Set by", if row.is_modified() { "You" } else { "Default" }.to_string()));
+
+        let grid = gtk4::Grid::new();
+        grid.set_column_spacing(12);
+        grid.set_row_spacing(6);
+        for (i, (name, value)) in facts.into_iter().enumerate() {
+            // Two fonts in one line: aligned on the baseline, not on the top edge.
+            let name = text(name, "config-fact");
+            name.set_valign(gtk4::Align::BaselineFill);
+            grid.attach(&name, 0, i as i32, 1, 1);
+            let value = text(&value, "config-fact-value");
+            value.set_wrap_mode(pango::WrapMode::WordChar);
+            value.set_selectable(true);
+            value.set_hexpand(true);
+            value.set_valign(gtk4::Align::BaselineFill);
+            grid.attach(&value, 1, i as i32, 1, 1);
+        }
+        self.detail.append(&grid);
+
+        let apply = self.rows.borrow().iter().find(|r| r.key == row.info.key).map(|r| r.apply.clone());
+        if let Some(choices) = row.choices() {
+            self.detail.append(&self.choices(&row, choices));
+        }
+        if let (true, Setting::Map(items), Some(apply)) = (is_list(&row.info), &row.current, &apply) {
+            self.detail.append(&list_editor(items, apply.clone()));
+        }
+
+        if let Some((family, px)) = font_preview(&self.config, &row.info.key) {
+            let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+            card.add_css_class("config-preview");
+            card.append(&text("Preview", "config-fact"));
+            let sample = text(PREVIEW_TEXT, "config-sample");
+            let mut font = pango::FontDescription::new();
+            font.set_family(&family);
+            font.set_absolute_size(px * f64::from(pango::SCALE));
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrFontDesc::new(&font));
+            sample.set_attributes(Some(&attrs));
+            card.append(&sample);
+            self.detail.append(&card);
+        }
+
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let copy = gtk4::Button::with_label("Copy key");
+        copy.connect_clicked({
+            let key = row.info.key.clone();
+            move |button| button.clipboard().set_text(&key)
+        });
+        buttons.append(&copy);
+        let reset = gtk4::Button::with_label("Reset");
+        reset.set_sensitive(row.is_modified() && apply.is_some());
+        let default = row.info.default.clone();
+        reset.connect_clicked(move |_| {
+            if let Some(apply) = &apply {
+                apply(&default);
+            }
+        });
+        buttons.append(&reset);
+        self.detail.append(&buttons);
+    }
+}
+
+impl Page {
+    /// Every choice of the selected setting, the current one marked, each with its label
+    /// and what it does when the schema says.
+    fn choices(&self, row: &SettingRow, choices: &[String]) -> gtk4::Box {
+        let section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let heading = gtk4::Label::new(Some("Choices"));
+        heading.add_css_class("config-fact");
+        heading.set_xalign(0.0);
+        section.append(&heading);
+        let current = row.current.value_string();
+        for choice in choices {
+            let item = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            item.add_css_class("config-choice-item");
+            if *choice == current {
+                item.add_css_class("current");
+            }
+            let label = row.choice_label(choice);
+            let name = if label == choice {
+                format!("<tt>{}</tt>", glib::markup_escape_text(choice))
+            } else {
+                format!("{} <tt>{}</tt>", glib::markup_escape_text(label), glib::markup_escape_text(choice))
+            };
+            let title = gtk4::Label::new(None);
+            title.set_markup(&name);
+            title.set_xalign(0.0);
+            title.add_css_class("config-choice-name");
+            item.append(&title);
+            let description = row.choice_description(choice).unwrap_or("Not described by the engine.");
+            let what = gtk4::Label::new(Some(description));
+            what.set_xalign(0.0);
+            what.set_wrap(true);
+            what.set_max_width_chars(36);
+            what.add_css_class("config-choice");
+            if row.choice_description(choice).is_none() {
+                what.add_css_class("undescribed");
+            }
+            item.append(&what);
+            section.append(&item);
+        }
+        section
+    }
+}
+
+/// The panel's editor for a list: an entry per item with move and remove buttons, and an
+/// entry that adds one. Each change goes to the store through `apply` at once.
+fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>) -> gtk4::Box {
+    let section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let heading = gtk4::Label::new(Some(&format!("Items · {}", items.len())));
+    heading.add_css_class("config-fact");
+    heading.set_xalign(0.0);
+    section.append(&heading);
+
+    let items: Rc<Vec<String>> = Rc::new(items.to_vec());
+    let commit = {
+        let items = items.clone();
+        move |edit: ListEdit, entry: Option<&gtk4::Entry>| {
+            let taken = edit_list(&items, edit).is_some_and(|next| apply(&Setting::Map(next)));
+            if let Some(entry) = entry {
+                if taken {
+                    entry.remove_css_class("error");
+                } else {
+                    entry.add_css_class("error");
+                }
+            }
+        }
+    };
+    let commit = Rc::new(commit);
+    let count = items.len();
+    for (i, item) in items.iter().enumerate() {
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        line.add_css_class("config-list-item");
+        let entry = gtk4::Entry::new();
+        entry.set_text(item);
+        entry.set_hexpand(true);
+        entry.connect_activate({
+            let commit = commit.clone();
+            move |e| commit(ListEdit::Replace(i, e.text().to_string()), Some(e))
+        });
+        line.append(&entry);
+        for (icon, tip, edit, enabled) in [
+            ("go-up-symbolic", "Move up", ListEdit::Up(i), i > 0),
+            ("go-down-symbolic", "Move down", ListEdit::Down(i), i + 1 < count),
+            ("list-remove-symbolic", "Remove", ListEdit::Remove(i), true),
+        ] {
+            let button = gtk4::Button::from_icon_name(icon);
+            button.set_tooltip_text(Some(tip));
+            button.set_has_frame(false);
+            button.set_sensitive(enabled);
+            button.connect_clicked({
+                let commit = commit.clone();
+                move |_| commit(edit.clone(), None)
+            });
+            line.append(&button);
+        }
+        section.append(&line);
+    }
+
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let entry = gtk4::Entry::new();
+    entry.set_placeholder_text(Some("Add an item"));
+    entry.set_widget_name(LIST_ADD);
+    entry.set_hexpand(true);
+    entry.connect_activate({
+        let commit = commit.clone();
+        move |e| commit(ListEdit::Add(e.text().to_string()), Some(e))
+    });
+    line.append(&entry);
+    let add = gtk4::Button::from_icon_name("list-add-symbolic");
+    add.set_tooltip_text(Some("Add"));
+    add.connect_clicked({
+        let entry = entry.clone();
+        move |_| commit(ListEdit::Add(entry.text().to_string()), Some(&entry))
+    });
+    line.append(&add);
+    section.append(&line);
+    section
+}
+
+/// The first widget under `widget` named `name`.
+fn find_named(widget: &Widget, name: &str) -> Option<Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_named(&c, name) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+/// One change to a list setting.
+#[derive(Clone, Debug)]
+enum ListEdit {
+    Add(String),
+    Replace(usize, String),
+    Remove(usize),
+    Up(usize),
+    Down(usize),
+}
+
+/// `items` after `edit`, or `None` when the edit makes no sense: an empty item, one with
+/// a comma (the store keeps a list comma-separated), or an index off the end.
+fn edit_list(items: &[String], edit: ListEdit) -> Option<Vec<String>> {
+    let valid = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty() && !text.contains(',')).then(|| text.to_string())
+    };
+    let mut next = items.to_vec();
+    match edit {
+        ListEdit::Add(text) => next.push(valid(&text)?),
+        ListEdit::Replace(i, text) => *next.get_mut(i)? = valid(&text)?,
+        ListEdit::Remove(i) => {
+            next.get(i)?;
+            next.remove(i);
+        }
+        ListEdit::Up(i) if i > 0 && i < next.len() => next.swap(i - 1, i),
+        ListEdit::Down(i) if i + 1 < next.len() => next.swap(i, i + 1),
+        ListEdit::Up(_) | ListEdit::Down(_) => return None,
+    }
+    Some(next)
+}
+
+/// Whether `info` is a free list: a map whose values are not limited to a few choices.
+fn is_list(info: &SettingInfo) -> bool {
+    matches!(info.default, Setting::Map(_)) && !matches!(info.constraint, Some(gosub_engine::Constraint::Enum(_)))
+}
+
+/// A list's items in one line, or a word for none.
+fn list_text(value: &Setting) -> String {
+    match value {
+        Setting::Map(items) if items.is_empty() => "(empty)".to_string(),
+        Setting::Map(items) => items.join(", "),
+        other => other.value_string(),
+    }
+}
+
+/// The everyday groups of `settings_layout`, each with its settings in layout order.
+fn simple_groups(rows: Vec<SettingRow>) -> Vec<(String, Vec<SettingRow>)> {
+    settings_layout::arrange(rows)
+        .into_iter()
+        .filter(|g| g.simple)
+        .map(|g| (g.title, g.rows.concat()))
+        .collect()
+}
+
+/// `rows` narrowed to changed keys when `modified_only`, and to one type when `type_name`
+/// names one.
+fn visible(rows: Vec<SettingRow>, modified_only: bool, type_name: Option<&str>) -> Vec<SettingRow> {
+    rows.into_iter()
+        .filter(|r| !modified_only || r.is_modified())
+        .filter(|r| type_name.is_none_or(|t| r.type_name() == t))
+        .collect()
+}
+
+/// `rows` grouped by section, in the order the sections first appear.
+fn sections(rows: Vec<SettingRow>) -> Vec<(String, Vec<SettingRow>)> {
+    let mut groups: Vec<(String, Vec<SettingRow>)> = Vec::new();
+    for row in rows {
+        let title = section(&row.info.key).to_string();
+        match groups.iter_mut().find(|(t, _)| *t == title) {
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((title, vec![row])),
+        }
+    }
+    groups
+}
+
+/// `text` as Pango markup with the part `filter` matched underlined.
+fn match_markup(text: &str, filter: &str) -> String {
+    let filter = filter.trim().to_lowercase();
+    let at = (!filter.is_empty() && !filter.contains('*'))
+        .then(|| text.to_lowercase().find(&filter))
+        .flatten();
+    match at.and_then(|at| Some((text.get(..at)?, text.get(at..at + filter.len())?, text.get(at + filter.len()..)?))) {
+        Some((before, hit, after)) => format!(
+            "{}<u><b>{}</b></u>{}",
+            glib::markup_escape_text(before),
+            glib::markup_escape_text(hit),
+            glib::markup_escape_text(after)
+        ),
+        None => glib::markup_escape_text(text).to_string(),
+    }
+}
+
+/// `key` as Pango markup: its section dimmed, and the part `filter` matched underlined. A
+/// pattern filter (`*`) underlines nothing.
+fn key_markup(key: &str, filter: &str) -> String {
+    let prefix = match section(key).len() {
+        n if n < key.len() => n + 1,
+        _ => 0,
+    };
+    let filter = filter.trim().to_lowercase();
+    let matched = (!filter.is_empty() && !filter.contains('*'))
+        .then(|| key.to_lowercase().find(&filter).map(|at| (at, at + filter.len())))
+        .flatten();
+
+    // Cut where the dimmed part or the match starts or ends, and mark each piece.
+    let mut cuts = vec![0, prefix, key.len()];
+    if let Some((from, to)) = matched {
+        cuts.extend([from, to]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut markup = String::new();
+    for pair in cuts.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let Some(piece) = key.get(from..to) else {
+            return glib::markup_escape_text(key).to_string();
+        };
+        let mut piece = glib::markup_escape_text(piece).to_string();
+        if matched.is_some_and(|(a, b)| from >= a && to <= b) {
+            piece = format!("<u><b>{piece}</b></u>");
+        }
+        if to <= prefix {
+            piece = format!("<span alpha=\"60%\">{piece}</span>");
+        }
+        markup.push_str(&piece);
+    }
+    markup
 }
 
 /// Pushes a value into an editor widget without firing its change handler (used by reset).
@@ -530,11 +1100,102 @@ fn text_commits(entry: &gtk4::Entry, commit: Rc<dyn Fn(&gtk4::Entry)>) -> Box<dy
 mod tests {
     use super::*;
 
+    fn row(key: &str, default: Setting, current: Setting) -> SettingRow {
+        SettingRow {
+            info: SettingInfo::new(key, "", default),
+            current,
+        }
+    }
+
     #[test]
-    fn four_settings_make_a_square() {
-        assert_eq!(columns(1), 1);
-        assert_eq!(columns(3), 3);
-        assert_eq!(columns(4), 2);
-        assert_eq!(columns(6), 3);
+    fn the_section_is_dimmed_and_the_match_underlined() {
+        assert_eq!(
+            key_markup("useragent.fonts.scale", ""),
+            "<span alpha=\"60%\">useragent.fonts.</span>scale"
+        );
+        assert_eq!(
+            key_markup("net.user_agent", "AGENT"),
+            "<span alpha=\"60%\">net.</span>user_<u><b>agent</b></u>"
+        );
+        // A match across the section's end is cut in two, each piece marked.
+        assert_eq!(
+            key_markup("net.port", "t.p"),
+            "<span alpha=\"60%\">ne</span><span alpha=\"60%\"><u><b>t.</b></u></span><u><b>p</b></u>ort"
+        );
+        assert_eq!(key_markup("net.port", "net.*"), "<span alpha=\"60%\">net.</span>port");
+        assert_eq!(key_markup("plain", ""), "plain");
+    }
+
+    #[test]
+    fn a_label_has_its_match_underlined() {
+        assert_eq!(match_markup("Home page", "PAGE"), "Home <u><b>page</b></u>");
+        assert_eq!(match_markup("A & B", ""), "A &amp; B");
+        assert_eq!(match_markup("Home page", "net.*"), "Home page");
+    }
+
+    #[test]
+    fn list_edits_keep_order_and_refuse_what_the_store_cannot_hold() {
+        let items: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let edit = |e| edit_list(&items, e);
+        assert_eq!(edit(ListEdit::Add(" d ".into())).unwrap(), ["a", "b", "c", "d"]);
+        assert_eq!(edit(ListEdit::Up(2)).unwrap(), ["a", "c", "b"]);
+        assert_eq!(edit(ListEdit::Down(0)).unwrap(), ["b", "a", "c"]);
+        assert_eq!(edit(ListEdit::Remove(1)).unwrap(), ["a", "c"]);
+        assert_eq!(edit(ListEdit::Replace(0, "x".into())).unwrap(), ["x", "b", "c"]);
+        assert_eq!(edit(ListEdit::Add("   ".into())), None);
+        assert_eq!(edit(ListEdit::Add("x,y".into())), None);
+        assert_eq!(edit(ListEdit::Up(0)), None);
+        assert_eq!(edit(ListEdit::Down(2)), None);
+        assert_eq!(edit(ListEdit::Remove(3)), None);
+    }
+
+    #[test]
+    fn the_simple_view_is_the_user_agent_groups() {
+        let config = gosub_engine::default_settings();
+        let groups = simple_groups(settings::rows(&config, ""));
+        let titles: Vec<&str> = groups.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(titles[0], "General");
+        assert!(titles.iter().all(|t| *t == "General" || t.starts_with("User agent")), "{titles:?}");
+        let keys: Vec<&str> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.info.key.as_str()))
+            .collect();
+        assert!(keys.contains(&"useragent.fonts.default_size"));
+        assert!(!keys.iter().any(|k| k.starts_with("net.") || k.starts_with("engine.")));
+    }
+
+    #[test]
+    fn a_map_with_choices_is_no_list() {
+        let config = gosub_engine::default_settings();
+        assert!(is_list(&config.get_info("useragent.fonts.fallback_list").unwrap()));
+        assert!(!is_list(&config.get_info("useragent.tab.close_button").unwrap()));
+        assert_eq!(list_text(&Setting::Map(vec![])), "(empty)");
+    }
+
+    #[test]
+    fn rows_group_by_section_in_first_seen_order() {
+        let rows = vec![
+            row("net.a", Setting::Bool(false), Setting::Bool(false)),
+            row("useragent.fonts.scale", Setting::Float(1.0), Setting::Float(1.0)),
+            row("net.http.b", Setting::Bool(false), Setting::Bool(false)),
+        ];
+        let groups: Vec<_> = sections(rows).into_iter().map(|(t, rows)| (t, rows.len())).collect();
+        assert_eq!(groups, [("net".to_string(), 2), ("useragent.fonts".to_string(), 1)]);
+    }
+
+    #[test]
+    fn modified_only_and_type_narrow_the_rows() {
+        let rows = || {
+            vec![
+                row("a", Setting::Bool(false), Setting::Bool(true)),
+                row("b", Setting::Bool(false), Setting::Bool(false)),
+                row("c", Setting::UInt(1), Setting::UInt(2)),
+            ]
+        };
+        let keys = |rows: Vec<SettingRow>| rows.into_iter().map(|r| r.info.key).collect::<Vec<_>>();
+        assert_eq!(keys(visible(rows(), false, None)), ["a", "b", "c"]);
+        assert_eq!(keys(visible(rows(), true, None)), ["a", "c"]);
+        assert_eq!(keys(visible(rows(), false, Some("boolean"))), ["a", "b"]);
+        assert_eq!(keys(visible(rows(), true, Some("unsigned"))), ["c"]);
     }
 }

@@ -199,7 +199,7 @@ box.bookmarks-bar button:hover {
 
 /* ── Content ─────────────────────────────────────────────────────────────── */
 
-/* gosub://config: about:config-style settings editor. */
+/* gosub://config: about:config-style key/value table with a detail panel. */
 box.config-page {
     background: @theme_bg_color;
 }
@@ -210,43 +210,65 @@ label.config-title {
     font-size: 16px;
     font-weight: bold;
 }
+label.config-count {
+    font-size: 12px;
+    opacity: 0.7;
+}
 label.config-notice {
     padding: 0 16px 8px 16px;
     font-size: 12px;
     opacity: 0.7;
 }
-list.config-list {
+list.config-table {
     background: transparent;
 }
-list.config-list > row {
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+list.config-table > row {
+    border-top: 1px solid alpha(@theme_fg_color, 0.06);
+}
+list.config-table > row.config-heading {
+    border-top: none;
+}
+list.config-table > row:selected {
+    background: alpha(@accent_color, 0.10);
+    color: inherit;
 }
 label.config-group {
-    padding: 16px 16px 4px 16px;
-    font-size: 14px;
+    padding: 14px 16px 4px 16px;
+    font-size: 12px;
     font-weight: bold;
+    opacity: 0.75;
 }
-grid.config-row {
-    padding: 10px 16px;
-}
-label.config-name {
-    font-size: 13px;
+box.config-line {
+    padding: 4px 8px 4px 16px;
+    min-height: 32px;
 }
 label.config-key {
     font-family: monospace;
     font-size: 13px;
 }
-label.config-key.under-name {
-    font-size: 11px;
-    opacity: 0.6;
+label.config-name {
+    font-size: 13px;
 }
-label.config-name.modified,
-label.config-key.modified {
+row.modified label.config-key,
+row.modified label.config-name {
     font-weight: bold;
-    color: @accent_color;
 }
-box.config-value {
-    margin: 4px 0;
+label.config-list-summary {
+    font-family: monospace;
+    font-size: 12px;
+}
+label.config-badge {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 4px;
+}
+label.config-modified {
+    color: @accent_color;
+    background: alpha(@accent_color, 0.12);
+}
+label.config-restart {
+    color: @warning_color;
+    background: alpha(@warning_color, 0.12);
 }
 label.config-unit,
 label.config-special {
@@ -256,28 +278,57 @@ label.config-special {
 label.config-special {
     font-style: italic;
 }
-label.config-restart {
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    color: @warning_color;
-    background: alpha(@warning_color, 0.12);
+label.config-type {
+    font-family: monospace;
+    font-size: 12px;
+    opacity: 0.65;
+}
+scrolledwindow.config-aside {
+    border-left: 1px solid alpha(@theme_fg_color, 0.10);
+    background: alpha(@theme_fg_color, 0.02);
+}
+box.config-detail {
+    padding: 16px;
+}
+label.config-detail-title {
+    font-size: 14px;
+    font-weight: bold;
+}
+label.config-desc {
+    font-size: 12px;
+    opacity: 0.85;
 }
 label.config-choice {
     font-size: 12px;
     font-style: italic;
     opacity: 0.75;
 }
-label.config-type {
-    font-size: 11px;
-    opacity: 0.6;
-    padding: 1px 6px;
-    border-radius: 4px;
+box.config-choice-item {
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+box.config-choice-item.current {
     background: alpha(@theme_fg_color, 0.06);
 }
-label.config-desc {
+box.config-choice-item.current label.config-choice-name {
+    font-weight: bold;
+}
+label.config-choice.undescribed {
+    opacity: 0.5;
+}
+label.config-fact {
     font-size: 12px;
-    opacity: 0.75;
+    opacity: 0.65;
+}
+label.config-fact-value {
+    font-family: monospace;
+    font-size: 12px;
+}
+box.config-preview {
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    background: @theme_base_color;
 }
 
 /* URL-bar completion popover. */

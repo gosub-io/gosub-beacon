@@ -41,6 +41,12 @@ impl SettingRow {
         self.info.label.as_deref().unwrap_or(&self.info.key)
     }
 
+    /// The type an editor shows: the kind when there is one (`color`, `size`), else the
+    /// value's type (`unsigned`, `string`).
+    pub fn type_name(&self) -> &'static str {
+        self.info.kind.map_or_else(|| self.info.default.type_name(), SettingKind::name)
+    }
+
     /// Whether a change shows only after a restart, as the schema says. Not guessed from
     /// the key: most of `net.*` applies at once, and some keys elsewhere do not.
     pub fn needs_restart(&self) -> bool {
@@ -227,6 +233,27 @@ pub fn set_text(config: &Config, key: &str, text: &str) -> bool {
     set(config, key, parse_like(&info.default, text))
 }
 
+/// The font family and size in CSS px a preview of `key` shows, for the
+/// `useragent.fonts.*` keys. A family key previews its own family at the default size; any
+/// other font key previews the standard family at the default size times the scale, raised
+/// to the minimum size when one is set.
+pub fn font_preview(config: &Config, key: &str) -> Option<(String, f64)> {
+    let rest = key.strip_prefix("useragent.fonts.")?;
+    let value = |key: &str| {
+        let info = config.get_info(key)?;
+        Some(config.get(key).ok().flatten().unwrap_or(info.default))
+    };
+    let family = |key: &str| value(key).map(|v| v.value_string()).unwrap_or_default();
+    let size = value("useragent.fonts.default_size").map_or(16.0, |v| v.to_float());
+
+    if rest.starts_with("family.") {
+        return Some((family(key), size));
+    }
+    let scale = value("useragent.fonts.scale").map_or(1.0, |v| v.to_float());
+    let minimum = value("useragent.fonts.minimum_size").map_or(0.0, |v| v.to_float());
+    Some((family("useragent.fonts.family.standard"), (size * scale).max(minimum)))
+}
+
 /// Put a key back to its default, which means forgetting the override entirely.
 pub fn reset(config: &Config, key: &str) -> bool {
     let Some(info) = config.get_info(key) else {
@@ -344,6 +371,35 @@ mod tests {
             assert!(!set_text(&config, "net.max_bytes", text), "{text:?} refused");
         }
         assert_eq!(config.get("net.max_bytes").unwrap(), Some(Setting::UInt(2000)), "left as it was");
+    }
+
+    #[test]
+    fn the_type_is_the_kind_before_the_value_type() {
+        let config = gosub_engine::default_settings();
+        assert_eq!(rows(&config, "useragent.fonts.scale").remove(0).type_name(), "float");
+        let size = row(SettingInfo {
+            kind: Some(SettingKind::Size),
+            ..SettingInfo::new("net.max_bytes", "", Setting::UInt(1024))
+        });
+        assert_eq!(size.type_name(), "size");
+    }
+
+    #[test]
+    fn the_font_preview_follows_size_scale_minimum_and_family() {
+        let config = gosub_engine::default_settings();
+        assert_eq!(font_preview(&config, "net.http.max_redirects"), None);
+
+        assert!(set(&config, "useragent.fonts.default_size", Setting::UInt(20)));
+        assert!(set(&config, "useragent.fonts.scale", Setting::Float(1.5)));
+        assert!(set(&config, "useragent.fonts.family.standard", Setting::String("serif".into())));
+        assert_eq!(font_preview(&config, "useragent.fonts.scale"), Some(("serif".into(), 30.0)));
+
+        assert!(set(&config, "useragent.fonts.minimum_size", Setting::UInt(40)));
+        assert_eq!(font_preview(&config, "useragent.fonts.default_size"), Some(("serif".into(), 40.0)));
+
+        // A family key shows that family, unscaled.
+        let (family, size) = font_preview(&config, "useragent.fonts.family.monospace").unwrap();
+        assert_eq!((family.as_str(), size), ("monospace", 20.0));
     }
 
     #[test]
