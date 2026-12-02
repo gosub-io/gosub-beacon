@@ -769,6 +769,55 @@ int main(void) {
     CHECK(!beacon_setting_is_modified(browser, 0), "which clears the mark");
     CHECK(!beacon_setting_set(browser, "no.such.setting.at.all", "1"), "an unknown key is refused");
 
+    /* What the schema says beyond the type: a label, a unit, a kind, choice labels. */
+    beacon_settings_snapshot(browser, "useragent.colorpicker.details");
+    char *label = beacon_setting_label(browser, 0);
+    CHECK(label != NULL && label[0] != '\0', "a setting has a label (%s)", label ? label : "null");
+    beacon_string_free(label);
+    char *choice_label = beacon_setting_choice_label(browser, 0, 1);
+    CHECK(choice_label && strcmp(choice_label, "No CSS list") == 0, "a choice reads by its label (%s)",
+          choice_label ? choice_label : "null");
+    beacon_string_free(choice_label);
+    char *choice_description = beacon_setting_choice_description(browser, 0, 1);
+    CHECK(choice_description != NULL, "and says what it does");
+    beacon_string_free(choice_description);
+
+    beacon_settings_snapshot(browser, "renderer.gpu.msaa_samples");
+    int64_t lo = 0, hi = 0;
+    CHECK(beacon_setting_choice_count(browser, 0) == 4 && !beacon_setting_range(browser, 0, &lo, &hi),
+          "a list of numbers is a choice, not a range");
+
+    beacon_settings_snapshot(browser, "useragent.fonts.scale");
+    double flo = 0, fhi = 0;
+    CHECK(beacon_setting_float_range(browser, 0, &flo, &fhi) && flo == 0.25 && fhi == 10.0,
+          "a float setting has float bounds (%g-%g)", flo, fhi);
+    char *unit = beacon_setting_unit(browser, 0);
+    CHECK(unit && strcmp(unit, "x") == 0, "and a unit (%s)", unit ? unit : "null");
+    beacon_string_free(unit);
+
+    beacon_settings_snapshot(browser, "renderer.clear_color");
+    CHECK(beacon_setting_kind(browser, 0) == BEACON_SETTING_KIND_COLOR, "a color is a color");
+
+    beacon_settings_snapshot(browser, "net.timeout.connect_secs");
+    CHECK(beacon_setting_needs_restart(browser, 0), "a setting read once says so");
+    beacon_settings_snapshot(browser, "net.http.max_redirects");
+    CHECK(!beacon_setting_needs_restart(browser, 0), "one applied at once does not");
+
+    beacon_settings_snapshot(browser, "net.document.max_bytes");
+    CHECK(beacon_setting_kind(browser, 0) == BEACON_SETTING_KIND_SIZE, "a byte size is a size");
+    CHECK(beacon_setting_set(browser, "net.document.max_bytes", "20 MiB"), "and takes a unit");
+    beacon_settings_snapshot(browser, "net.document.max_bytes");
+    char *size = beacon_setting_value_text(browser, 0);
+    CHECK(size && strcmp(size, "20 MiB") == 0, "and shows in one (%s)", size ? size : "null");
+    beacon_string_free(size);
+    CHECK(!beacon_setting_set(browser, "net.document.max_bytes", "lots"), "text that is no size is refused");
+    CHECK(beacon_setting_reset(browser, "net.document.max_bytes"), "and reset puts it back");
+
+    beacon_settings_snapshot(browser, "useragent.fonts.minimum_size");
+    char *name = beacon_setting_value_name(browser, 0);
+    CHECK(name && strcmp(name, "off") == 0, "a special value has a name (%s)", name ? name : "null");
+    beacon_string_free(name);
+
     char *homepage = beacon_homepage(browser);
     CHECK(homepage != NULL && homepage[0] != '\0', "there is a homepage to open a tab on (%s)", homepage ? homepage : "null");
     beacon_string_free(homepage);

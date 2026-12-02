@@ -22,6 +22,8 @@ gosub_engine = { path = "../gosub-engine/crates/gosub_engine", default-features 
     "sqlcipher-vendored-openssl",
     "timing",
 ] }
+# The settings schema types gosub_engine does not re-export (kinds, choices, byte sizes).
+gosub_config = { path = "../gosub-engine/crates/gosub_config" }
 gosub_render_pipeline = { path = "../gosub-engine/crates/gosub_render_pipeline" }
 gosub_shared = { path = "../gosub-engine/crates/gosub_shared" }
 gosub_renderer_skia = { path = "../gosub-engine/crates/gosub_renderer_skia" }
@@ -45,6 +47,7 @@ async-channel = "2.3.1"
 clap = { version = "4.6.0", features = ["derive"] }
 env_logger = "0.11"
 dirs = "6.0.0"
+http = "1.5"
 jiff = "0.2.35"
 lazy_static = "1.5.0"
 log = "0.4.22"
@@ -53,10 +56,6 @@ sys-locale = "0.3.2"
 # The glibc locale tables: month and day names, week starts and clock formats for the
 # pickers.
 pure-rust-locales = "0.8.2"
-# No default features: they add native-tls (OpenSSL on Linux and Android) next to the rustls
-# stack already asked for here, and OpenSSL does not cross-compile to Android. The other
-# defaults (charset, http2, system-proxy) are listed.
-reqwest = { version = "0.12.11", default-features = false, features = ["charset", "gzip", "brotli", "deflate", "http2", "rustls-tls", "system-proxy"] }
 tokio = { version = "1.42.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = "2.5.2"
 # The engine's telemetry events carry their payload as JSON.

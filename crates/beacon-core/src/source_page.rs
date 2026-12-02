@@ -5,6 +5,11 @@
 //! handling collapses pre text for now) with leading spaces as `&nbsp;` so
 //! indentation survives.
 
+use gosub_engine::events::{EngineEvent, SourceBody, SourceToken, TabCommand};
+use gosub_engine::tab::{TabHandle, TabId};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::broadcast;
+
 /// Token classes the highlighter distinguishes. Deliberately coarse: enough to make
 /// markup scannable, not a full grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,27 +137,65 @@ fn emit_line(out: &mut String, spans: &[(Class, &str)]) {
     }
 }
 
-/// Fetch `url` and mark up what comes back as a source page.
+/// Fetch `url` through `tab` and mark up what comes back as a source page.
 ///
-/// The two halves of `view-source:` in one place: where the bytes come from (a local file
-/// read, or a one-shot HTTP fetch outside the engine — see [`crate::fetch`]) and what they
-/// are turned into. Every shell wants both, and neither half is toolkit-specific.
+/// The two halves of `view-source:` in one place: where the bytes come from (the engine,
+/// with the zone's cookies and cache, as the user's own navigation to `url` would get them)
+/// and what they are turned into. Every shell wants both, and neither half is
+/// toolkit-specific.
 ///
-/// `highlighted` off is the `raw:` prefix. `user_agent` should be the engine's configured
-/// one, so a server at least sees the same client it saw for the page itself.
-pub async fn load(url: &url::Url, highlighted: bool, user_agent: String) -> Result<String, String> {
-    let bytes = if url.scheme() == "file" {
-        match url.to_file_path() {
-            Ok(path) => std::fs::read(&path).map_err(|e| e.to_string())?,
-            Err(()) => return Err("not a local file path".into()),
-        }
-    } else {
-        crate::fetch::url_body(url.clone(), user_agent).await?
-    };
+/// `events` must be subscribed before this is called, so the answer cannot go past
+/// before anyone listens. `highlighted` off is the `raw:` prefix.
+pub async fn load(
+    url: &url::Url,
+    highlighted: bool,
+    reload: Option<bool>,
+    tab: &TabHandle,
+    events: broadcast::Receiver<EngineEvent>,
+) -> Result<String, String> {
+    static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+    let token = SourceToken(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+    tab.send(TabCommand::FetchSource {
+        url: url.to_string(),
+        token,
+        reload,
+    })
+    .await
+    .map_err(|e| format!("the tab is gone: {e:?}"))?;
 
+    page(url, highlighted, answer(events, token, tab.tab_id).await?)
+}
+
+/// The source page for what came back, or why there is none: a status outside 2xx is an
+/// error, as a failed load is.
+fn page(url: &url::Url, highlighted: bool, source: SourceBody) -> Result<String, String> {
+    if !(200..300).contains(&source.status) {
+        return Err(format!("server returned {}", source.status));
+    }
     // Lossy on purpose: source view is for looking at, and a page served in a legacy
     // encoding should show its bytes with replacement characters rather than nothing.
-    Ok(build(url.as_str(), &String::from_utf8_lossy(&bytes), highlighted))
+    Ok(build(url.as_str(), &String::from_utf8_lossy(&source.body), highlighted))
+}
+
+/// Wait on `events` for the [`EngineEvent::SourceFetched`] carrying `token`, and not past
+/// the end of `tab`, which may have dropped the command unread, or of the engine.
+///
+/// Dropped events do not end the wait. The answer may have been among them, but the fetch
+/// may as well still be running, and only the engine knows how long that can take: its
+/// timeouts, retries and connection queue all count. A wait whose answer was dropped lasts
+/// until the tab closes.
+async fn answer(mut events: broadcast::Receiver<EngineEvent>, token: SourceToken, tab: TabId) -> Result<SourceBody, String> {
+    loop {
+        match events.recv().await {
+            Ok(EngineEvent::SourceFetched { token: t, result, .. }) if t == token => return result,
+            Ok(EngineEvent::TabClosed { tab_id, .. } | EngineEvent::TabCrashed { tab_id, .. }) if tab_id == tab => {
+                return Err("the tab is gone".into());
+            }
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return Err("the engine has stopped".into()),
+        }
+    }
 }
 
 /// The full `view-source:` page for `source`, fetched from `url`.
@@ -205,6 +248,7 @@ pub fn build(url: &str, source: &str, highlighted: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn tags_strings_and_comments_are_classified() {
@@ -246,5 +290,92 @@ mod tests {
         let html = build("https://example.com/", "<a href=\"x\">hi</a>", false);
         assert!(!html.contains("class=\"t\""));
         assert!(html.contains("&lt;a href="));
+    }
+
+    fn fetched(token: u64, status: u16, body: &'static str) -> EngineEvent {
+        EngineEvent::SourceFetched {
+            tab_id: TabId::new(),
+            token: SourceToken(token),
+            result: Ok(SourceBody {
+                status,
+                body: body.as_bytes().to_vec().into(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_answer_is_the_one_with_our_token() {
+        let (tx, rx) = broadcast::channel(8);
+        tx.send(fetched(1, 200, "theirs")).unwrap();
+        tx.send(fetched(2, 200, "ours")).unwrap();
+        let source = answer(rx, SourceToken(2), TabId::new()).await.unwrap();
+        assert_eq!(&source.body[..], b"ours");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_engine_is_an_error_not_a_wait() {
+        let (tx, rx) = broadcast::channel::<EngineEvent>(8);
+        drop(tx);
+        assert!(answer(rx, SourceToken(1), TabId::new()).await.is_err());
+    }
+
+    /// A tab that closes may never have read the command: the wait ends with it. Another tab
+    /// closing does not end it.
+    #[tokio::test]
+    async fn the_wait_ends_with_the_tab() {
+        let (ours, theirs) = (TabId::new(), TabId::new());
+        let zone_id = gosub_engine::zone::ZoneId::new();
+        let (tx, rx) = broadcast::channel(8);
+        tx.send(EngineEvent::TabClosed { tab_id: theirs, zone_id }).unwrap();
+        tx.send(EngineEvent::TabClosed { tab_id: ours, zone_id }).unwrap();
+        tx.send(fetched(1, 200, "too late")).unwrap();
+        let wait = answer(rx, SourceToken(1), ours);
+        let result = tokio::time::timeout(Duration::from_secs(5), wait).await.expect("still waiting");
+        assert_eq!(result.map(|s| s.status), Err("the tab is gone".into()));
+        drop(tx);
+
+        let (tx, rx) = broadcast::channel(8);
+        let crashed = EngineEvent::TabCrashed {
+            tab_id: ours,
+            zone_id,
+            error: "boom".into(),
+        };
+        tx.send(crashed).unwrap();
+        assert!(answer(rx, SourceToken(1), ours).await.is_err());
+    }
+
+    /// Dropped events do not end the wait: an answer that comes after them is still shown.
+    #[tokio::test]
+    async fn a_slow_answer_after_a_lag_still_arrives() {
+        let (tx, rx) = broadcast::channel(1);
+        tx.send(fetched(1, 200, "theirs")).unwrap();
+        tx.send(fetched(2, 200, "theirs too")).unwrap();
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tx.send(fetched(3, 200, "ours")).unwrap();
+            tx
+        });
+        let wait = answer(rx, SourceToken(3), TabId::new());
+        let source = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("still waiting")
+            .unwrap();
+        assert_eq!(&source.body[..], b"ours");
+        drop(late.await);
+    }
+
+    #[test]
+    fn an_error_status_is_a_failed_load() {
+        let url = url::Url::parse("https://example.com/").unwrap();
+        let missing = SourceBody {
+            status: 404,
+            body: b"gone".to_vec().into(),
+        };
+        assert_eq!(page(&url, true, missing), Err("server returned 404".into()));
+        let found = SourceBody {
+            status: 200,
+            body: b"<p>here</p>".to_vec().into(),
+        };
+        assert!(page(&url, true, found).unwrap().contains("here"));
     }
 }

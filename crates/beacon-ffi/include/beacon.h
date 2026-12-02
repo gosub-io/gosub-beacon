@@ -572,9 +572,8 @@ void beacon_picker_close(BeaconBrowser *browser, BeaconTabId tab);
  * beacon_open_tab and beacon_navigate too, so a typed address and this menu item cannot
  * come apart. Reload on such a tab fetches the source again.
  *
- * The bytes come from a one-shot fetch beside the engine, carrying no cookies and sharing
- * no cache with it -- the source of a page behind a login is the logged-out HTML. That is
- * a known stopgap, not a property of this call. */
+ * The engine fetches the bytes as the user's own navigation to the page would, with the
+ * zone's cookies and cache, so the source of a page behind a login is the logged-in HTML. */
 BeaconTabId beacon_view_source(BeaconBrowser *browser, BeaconTabId tab, bool raw);
 
 /* ── a tab whose worker died ───────────────────────────────────────────────── */
@@ -610,13 +609,18 @@ size_t beacon_session_snapshot(BeaconBrowser *browser);
 char *beacon_session_url(BeaconBrowser *browser, size_t index);
 bool beacon_session_pinned(BeaconBrowser *browser, size_t index);
 bool beacon_session_active(BeaconBrowser *browser, size_t index);
+/* Open session tab `index` at the end of the strip with the back/forward history it had,
+ * and return its handle (0 for no such tab). Without a usable history it opens on
+ * beacon_session_url(index), as beacon_open_tab would. */
+BeaconTabId beacon_session_open(BeaconBrowser *browser, size_t index);
 
 /* ── settings ──────────────────────────────────────────────────────────────────
  *
  * The engine's settings store, which GTK draws as a gosub://config page and a Mac shell
  * will want as a Preferences window. The ABI hands over rows -- key, description, type,
- * value, default, constraint -- and your shell decides what a boolean or a bounded number
- * looks like on its platform.
+ * value, default, constraint, and the schema's label, unit, kind, choice labels and
+ * restart flag -- and your shell decides what a boolean or a bounded number looks like on
+ * its platform.
  */
 
 typedef enum {
@@ -628,6 +632,13 @@ typedef enum {
     BEACON_SETTING_MAP = 5 /* a comma-separated list, edited as text */
 } BeaconSettingType;
 
+/* What a value means beyond its type. */
+typedef enum {
+    BEACON_SETTING_KIND_NONE = 0,
+    BEACON_SETTING_KIND_COLOR = 1, /* a string "#rrggbb" or "#rrggbbaa": a color picker */
+    BEACON_SETTING_KIND_SIZE = 2   /* bytes, shown and typed with a unit ("10 MiB") */
+} BeaconSettingKind;
+
 /* Snapshot the settings whose key matches `filter` (NULL or "" for all; a `*` makes it a
  * wildcard pattern, anything else is a case-insensitive substring), sorted. */
 size_t beacon_settings_snapshot(BeaconBrowser *browser, const char *filter);
@@ -635,25 +646,45 @@ char *beacon_setting_key(BeaconBrowser *browser, size_t index);
 char *beacon_setting_description(BeaconBrowser *browser, size_t index);
 char *beacon_setting_value(BeaconBrowser *browser, size_t index);
 char *beacon_setting_default(BeaconBrowser *browser, size_t index);
+/* A short title ("Default size"), or NULL: show the key then. */
+char *beacon_setting_label(BeaconBrowser *browser, size_t index);
+/* The unit of a number ("px", "ms"), to show next to it, or NULL. */
+char *beacon_setting_unit(BeaconBrowser *browser, size_t index);
+/* The value as an editor shows it: a size as "10 MiB", anything else as
+ * beacon_setting_value. beacon_setting_set reads either back. */
+char *beacon_setting_value_text(BeaconBrowser *browser, size_t index);
+/* The name of the value when it means something special ("off" for 0), or NULL. */
+char *beacon_setting_value_name(BeaconBrowser *browser, size_t index);
 /* The accepted values in one line ("left | right", "-1 | 0-9999"), or NULL. */
 char *beacon_setting_constraint(BeaconBrowser *browser, size_t index);
 BeaconSettingType beacon_setting_type(BeaconBrowser *browser, size_t index);
+BeaconSettingKind beacon_setting_kind(BeaconBrowser *browser, size_t index);
+/* Whether a change only shows after a restart (the engine reads it once): mark it. */
+bool beacon_setting_needs_restart(BeaconBrowser *browser, size_t index);
 /* Whether it differs from the default -- what an editor marks, and what makes a reset
  * control meaningful. */
 bool beacon_setting_is_modified(BeaconBrowser *browser, size_t index);
-/* Non-zero when the setting is restricted to literal choices: offer a popup, not a field. */
+/* Non-zero when the setting is restricted to literal choices: offer a popup, not a field.
+ * Numbers too: a setting taking 1, 2, 4 or 8 has choices, not a range. */
 size_t beacon_setting_choice_count(BeaconBrowser *browser, size_t index);
+/* The choice's value, what beacon_setting_set takes. */
 char *beacon_setting_choice(BeaconBrowser *browser, size_t index, size_t choice);
-/* Bounds for a numeric setting, or false when it is not range-constrained. */
+/* What the choice reads as in a popup: its label, or its value when it has none. */
+char *beacon_setting_choice_label(BeaconBrowser *browser, size_t index, size_t choice);
+/* What picking the choice does, or NULL. */
+char *beacon_setting_choice_description(BeaconBrowser *browser, size_t index, size_t choice);
+/* Bounds for an integer setting, or false when it is not range-constrained. */
 bool beacon_setting_range(BeaconBrowser *browser, size_t index, int64_t *lo, int64_t *hi);
+/* Bounds for a float setting, or false when it is not range-constrained. */
+bool beacon_setting_float_range(BeaconBrowser *browser, size_t index, double *lo, double *hi);
 
-/* Write a value, typed by the key's own schema: "true", "8080", "left". False when the key
- * is unknown, the value is outside its constraint, or the store refused it -- put the
- * editor back rather than assume it landed. Writing the default removes the override, so
- * the profile only ever holds real changes.
+/* Write a value, typed by the key's own schema: "true", "8080", "left", and for a size a
+ * unit as well ("10 MiB", "1gb"). False when the key is unknown, the value is outside its
+ * constraint, or the store refused it -- put the editor back rather than assume it landed.
+ * Writing the default removes the override, so the profile only ever holds real changes.
  *
- * Some settings (net.*) are read once when the engine starts, so a write may only take
- * effect next launch. That is the engine's behaviour, not this call's. */
+ * Some settings are read once (beacon_setting_needs_restart), so a write to them only
+ * takes effect after a restart. That is the engine's behaviour, not this call's. */
 bool beacon_setting_set(BeaconBrowser *browser, const char *key, const char *value);
 /* Put a key back to its default, which means forgetting the override entirely. */
 bool beacon_setting_reset(BeaconBrowser *browser, const char *key);

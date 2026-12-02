@@ -421,6 +421,12 @@ impl<C: BeaconConfig> BrowserEngine<C> {
         self.engine.settings()
     }
 
+    /// A new receiver on the engine's event stream, for a task waiting on one answer (see
+    /// [`crate::source_page::load`]). The window's own receiver is taken once and pumped.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<EngineEvent> {
+        self.engine.subscribe_events()
+    }
+
     /// The renderer processes running, for the Processes tab. Empty unless pages render
     /// out of process.
     pub fn renderers(&self) -> Vec<crate::processes::RendererInfo> {
@@ -522,20 +528,23 @@ fn zone_jar<C: BeaconConfig>(
 const BEACON_PAGES: &str = "useragent.general.beacon_pages";
 
 /// Beacon's settings, merged into the engine's store under `useragent`.
-fn beacon_settings() -> gosub_engine::Config {
+pub(crate) fn beacon_settings() -> gosub_engine::Config {
     gosub_engine::Config::new(vec![
         gosub_engine::SettingInfo {
-            key: "general.homepage".to_string(),
-            description: "Page the Home button navigates to.".to_string(),
-            default: gosub_engine::Setting::String("gosub://home".to_string()),
-            constraint: None,
+            label: Some("Home page".to_string()),
+            ..gosub_engine::SettingInfo::new(
+                "general.homepage",
+                "Page the Home button navigates to.",
+                gosub_engine::Setting::String("gosub://home".to_string()),
+            )
         },
         gosub_engine::SettingInfo {
-            key: "general.beacon_pages".to_string(),
-            description: "Show Beacon's own gosub://home, gosub://help and page-not-found; off shows the engine's built-in ones."
-                .to_string(),
-            default: gosub_engine::Setting::Bool(true),
-            constraint: None,
+            label: Some("Beacon pages".to_string()),
+            ..gosub_engine::SettingInfo::new(
+                "general.beacon_pages",
+                "Show Beacon's own gosub://home, gosub://help and page-not-found; off shows the engine's built-in ones.",
+                gosub_engine::Setting::Bool(true),
+            )
         },
     ])
 }
@@ -612,6 +621,8 @@ mod tests {
             url: &url,
             settings,
             tab: &TabView::default(),
+            initiator: None,
+            form: None,
         };
         provider(&req).map(|page| page.html)
     }
@@ -628,12 +639,11 @@ mod tests {
     }
 
     fn settings_with_ua_schema() -> gosub_engine::Config {
-        let settings = gosub_engine::Config::new(vec![gosub_engine::SettingInfo {
-            key: "net.user_agent".to_string(),
-            description: String::new(),
-            default: gosub_engine::Setting::String(String::new()),
-            constraint: None,
-        }]);
+        let settings = gosub_engine::Config::new(vec![gosub_engine::SettingInfo::new(
+            "net.user_agent",
+            "",
+            gosub_engine::Setting::String(String::new()),
+        )]);
         settings.set_storage(Box::new(gosub_engine::config_storage::MemoryStorageAdapter::new()));
         settings
     }
@@ -678,7 +688,7 @@ mod tests {
         let path = dir.join("cookies.db");
         let zone = ZoneId::new();
         let url = url::Url::parse("https://example.org/").unwrap();
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = http::HeaderMap::new();
         headers.append("set-cookie", "session=1; Max-Age=3600".parse().unwrap());
 
         let store: CookieStoreHandle = SqliteCookieStore::open(path.clone(), None).unwrap().into();

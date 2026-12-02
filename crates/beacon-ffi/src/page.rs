@@ -191,9 +191,8 @@ pub unsafe extern "C" fn beacon_form_invalid_anchor(browser: *mut BeaconBrowser,
 /// work from [`crate::beacon_open_tab`] and [`crate::beacon_navigate`] too, so a typed
 /// address behaves the same as the menu item.
 ///
-/// The bytes come from a one-shot fetch outside the engine, which carries no cookies and
-/// shares no cache with it: the source of a page behind a login is the logged-out HTML.
-/// That is a stopgap in `beacon_core::fetch` and not a property of this call.
+/// The engine fetches the bytes as the user's own navigation to the page would, with the
+/// zone's cookies and cache, so the source of a page behind a login is the logged-in HTML.
 ///
 /// # Safety
 /// `browser` must be a live handle from [`crate::beacon_new`].
@@ -328,6 +327,19 @@ pub unsafe extern "C" fn beacon_session_url(browser: *mut BeaconBrowser, index: 
         Some(tab) => to_c_string(&tab.url),
         None => std::ptr::null_mut(),
     }
+}
+
+/// Open session tab `index` at the end of the strip, with the back and forward history it
+/// had, and return its handle (0 for no such tab). Where the history cannot be used it opens
+/// on the tab's address, as [`crate::beacon_open_tab`] with [`beacon_session_url`] would.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_session_open(browser: *mut BeaconBrowser, index: usize) -> u64 {
+    let b = browser!(browser, 0);
+    let Some(tab) = b.session.get(index).cloned() else { return 0 };
+    b.open_tab_with_history(&tab.url, None, tab.history)
 }
 
 /// Whether session tab `index` was pinned.

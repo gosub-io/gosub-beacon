@@ -5,14 +5,19 @@
 //! typed by the key's schema, a default dropping the override, a value outside the key's
 //! constraint refused -- is `beacon_core::settings`', not this file's.
 //!
-//! A switch for a boolean, a list for a key with fixed choices, and a text field for the
-//! rest. Numbers are typed rather than dragged: dragging a value is no way to set a port on
-//! a phone. Some settings are read once at engine start (`net.*`), so a change may only take
-//! effect after a restart, which the page says.
+//! Settings come in the groups of `beacon_core::settings_layout`, one to a line: a phone
+//! has no room for the rows the GTK page puts side by side.
+//!
+//! A switch for a boolean, a list for a key with fixed choices, a color button for a color,
+//! and a text field for the rest. Numbers are typed rather than dragged: dragging a value is
+//! no way to set a port on a phone. A byte size is typed with its unit (`10 MiB`). Some
+//! settings are read once (the schema's `restart`), so a change to them only takes effect
+//! after a restart, which their row says.
 
 use std::collections::HashMap;
 
-use beacon_core::settings::{self, SettingRow};
+use beacon_core::settings::{self, parse_color, parse_size, SettingKind, SettingRow};
+use beacon_core::settings_layout::{self, Group};
 use gosub_engine::{Config, Constraint, Setting};
 
 /// Text sizes, in points. A phone needs them big enough to read and hit with a finger.
@@ -32,10 +37,10 @@ enum Edit {
 pub struct ConfigView {
     config: Config,
     filter: String,
-    /// The rows `filter` picks, read again only when the filter or a value changes or the
-    /// page comes back into view: reading
+    /// The rows `filter` picks, in their groups, read again only when the filter or a value
+    /// changes or the page comes back into view: reading
     /// them walks the whole store, which is no thing to do every frame.
-    rows: Vec<SettingRow>,
+    groups: Vec<Group>,
     /// What is being typed into a field, by key. It reaches the store when the field is left
     /// (Enter, a tap elsewhere), not on every key.
     drafts: HashMap<String, String>,
@@ -51,11 +56,11 @@ pub struct ConfigView {
 
 impl ConfigView {
     pub fn new(config: Config) -> Self {
-        let rows = settings::rows(&config, "");
+        let groups = read(&config, "");
         Self {
             config,
             filter: String::new(),
-            rows,
+            groups,
             drafts: HashMap::new(),
             refused: None,
             shown: 0,
@@ -66,7 +71,7 @@ impl ConfigView {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let frame = ui.ctx().cumulative_frame_nr();
         if frame > self.shown + 1 {
-            self.rows = settings::rows(&self.config, &self.filter);
+            self.groups = read(&self.config, &self.filter);
         }
         self.shown = frame;
         ui.spacing_mut().interact_size.y = CONTROL;
@@ -81,15 +86,13 @@ impl ConfigView {
                 ui.add_space(12.0);
                 let filter = text_field(ui, &mut self.filter, "Filter settings", ui.available_width());
                 if filter.changed() {
-                    self.rows = settings::rows(&self.config, &self.filter);
+                    self.groups = read(&self.config, &self.filter);
                 }
             });
             ui.label(
-                egui::RichText::new(
-                    "Changes apply to the running engine; settings read once at startup (net.*) take effect after a restart.",
-                )
-                .size(SMALL)
-                .weak(),
+                egui::RichText::new("Changes apply to the running engine; settings marked \"restart\" take effect after a restart.")
+                    .size(SMALL)
+                    .weak(),
             );
             if let Some(refused) = &self.refused {
                 ui.label(egui::RichText::new(refused).size(SMALL).color(ui.visuals().error_fg_color));
@@ -100,13 +103,17 @@ impl ConfigView {
                 let visible = ui.clip_rect().height();
                 let resized = (visible - self.visible).abs() > 0.5;
                 self.visible = visible;
-                if self.rows.is_empty() {
+                if self.groups.is_empty() {
                     ui.label(egui::RichText::new("No setting matches the filter.").size(TEXT).weak());
                 }
-                for row in &self.rows {
-                    ui.separator();
-                    if let Some(asked) = show_row(ui, row, &mut self.drafts, resized) {
-                        edit = Some((row.info.key.clone(), asked));
+                for group in &self.groups {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new(&group.title).size(TEXT * 1.15).strong());
+                    for row in group.rows.iter().flatten() {
+                        ui.separator();
+                        if let Some(asked) = show_row(ui, row, &mut self.drafts, resized) {
+                            edit = Some((row.info.key.clone(), asked));
+                        }
                     }
                 }
             });
@@ -119,13 +126,19 @@ impl ConfigView {
                 Edit::Reset => settings::reset(&self.config, &key),
             };
             self.refused = (!stored).then(|| format!("{key} was not changed: the value is not one it takes."));
-            self.rows = settings::rows(&self.config, &self.filter);
+            self.groups = read(&self.config, &self.filter);
         }
     }
 }
 
-/// One setting: its key on a line of its own (bold once it differs from the default), its
-/// type, the values it takes and its description under that, then the editor and reset.
+/// The settings `filter` picks, in their groups.
+fn read(config: &Config, filter: &str) -> Vec<Group> {
+    settings_layout::arrange(settings::rows(config, filter))
+}
+
+/// One setting: its label (or key) on a line of its own (bold once it differs from the
+/// default), the key under a label, its type, the values it takes and its description
+/// under that, then the editor and reset.
 ///
 /// The key gets the whole width because it is the one thing that tells two rows apart:
 /// `dns.cache.ttl.override.enabled` and `.seconds` cut short to fit beside a type and a
@@ -136,14 +149,28 @@ fn show_row(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, St
     let modified = row.is_modified();
     let mut edit = None;
 
-    let text = egui::RichText::new(key).size(TEXT).monospace();
-    let text = if modified { text.strong() } else { text };
-    ui.add(egui::Label::new(text).wrap());
+    ui.horizontal_wrapped(|ui| {
+        let text = egui::RichText::new(row.title()).size(TEXT);
+        let text = if row.info.label.is_some() { text } else { text.monospace() };
+        let text = if modified { text.strong() } else { text };
+        ui.add(egui::Label::new(text).wrap());
+        if row.needs_restart() {
+            ui.label(egui::RichText::new("restart").size(SMALL).color(ui.visuals().warn_fg_color))
+                .on_hover_text("Read once; a change takes effect after a restart");
+        }
+    });
+    if row.info.label.is_some() {
+        ui.add(egui::Label::new(egui::RichText::new(key).size(SMALL).monospace().weak()).wrap());
+    }
 
-    let mut about = row.info.default.type_name().to_string();
+    let mut about = row
+        .info
+        .kind
+        .map_or_else(|| row.info.default.type_name(), SettingKind::name)
+        .to_string();
     if let Some(constraint) = row
         .constraint()
-        .filter(|_| !matches!(row.info.constraint, Some(Constraint::Enum(_))))
+        .filter(|_| !matches!(row.info.constraint, Some(Constraint::Enum(_))) && row.info.kind.is_none())
     {
         about = format!("{about}, {constraint}");
     }
@@ -175,41 +202,57 @@ fn show_row(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, St
             });
         });
     });
+    if let Some(described) = row.choice_description(&row.current.value_string()) {
+        ui.add(egui::Label::new(egui::RichText::new(described).size(SMALL).italics().weak()).wrap());
+    }
     edit
 }
 
-/// The control that changes `row`'s value: a check box, a list of its choices, or a field.
+/// The control that changes `row`'s value: a check box, a list of its choices, a color
+/// button, or a field. A number's unit and the name of a special value (`off`) follow it.
 fn show_editor(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, String>, resized: bool) -> Option<Edit> {
     let key = &row.info.key;
     let mut edit = None;
-    match (&row.info.default, &row.info.constraint) {
-        (Setting::Bool(_), _) => {
+    match (&row.info.default, &row.info.constraint, row.info.kind) {
+        (Setting::Bool(_), _, _) => {
             let mut on = row.current.to_bool();
             let label = egui::RichText::new(if on { "on" } else { "off" }).size(TEXT);
             if ui.checkbox(&mut on, label).changed() {
                 edit = Some(Edit::Value(Setting::Bool(on)));
             }
         }
-        (_, Some(Constraint::Enum(options))) => {
+        (_, Some(Constraint::Enum(options)), _) => {
             let current = row.current.value_string();
             egui::ComboBox::from_id_salt(key)
-                .selected_text(egui::RichText::new(&current).size(TEXT))
+                .selected_text(egui::RichText::new(row.choice_label(&current)).size(TEXT))
                 .show_ui(ui, |ui| {
                     for option in options {
-                        let label = egui::RichText::new(option).size(TEXT);
+                        let label = egui::RichText::new(row.choice_label(option)).size(TEXT);
                         if ui.selectable_label(*option == current, label).clicked() && *option != current {
                             edit = Some(Edit::Text(option.clone()));
                         }
                     }
                 });
         }
+        (Setting::String(_), _, Some(SettingKind::Color)) => {
+            let [r, g, b, a] = parse_color(&row.current.value_string()).unwrap_or([0, 0, 0, 255]);
+            let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            let alpha = egui::color_picker::Alpha::OnlyBlend;
+            if egui::color_picker::color_edit_button_srgba(ui, &mut color, alpha).changed() {
+                let text = settings::color_text(color.to_srgba_unmultiplied());
+                edit = Some(Edit::Value(Setting::String(text)));
+            }
+        }
         _ => {
-            let mut text = drafts.get(key).cloned().unwrap_or_else(|| row.current.value_string());
+            let shown = row.value_text();
+            let mut text = drafts.get(key).cloned().unwrap_or_else(|| shown.clone());
             let width = ui.available_width().min(360.0);
-            let field = text_field(ui, &mut text, "", width);
+            // Text that is no size is marked while it is typed; the store refuses it.
+            let wrong = row.info.kind == Some(SettingKind::Size) && parse_size(&text).is_none();
+            let field = text_field_marked(ui, &mut text, "", width, wrong);
             if field.lost_focus() {
                 drafts.remove(key);
-                if text != row.current.value_string() {
+                if text != shown {
                     edit = Some(Edit::Text(text));
                 }
             } else if field.has_focus() {
@@ -221,14 +264,27 @@ fn show_editor(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String,
             }
         }
     }
+    if let Some(unit) = &row.info.unit {
+        ui.label(egui::RichText::new(unit).size(SMALL).weak());
+    }
+    if let Some(name) = row.special_name() {
+        ui.label(egui::RichText::new(name).size(SMALL).italics().weak());
+    }
     edit
 }
 
 /// A one-line text field `width` wide, which raises the phone's keyboard while it has focus.
 fn text_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    text_field_marked(ui, text, hint, width, false)
+}
+
+/// [`text_field`], its text in the error color when `wrong`.
+fn text_field_marked(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32, wrong: bool) -> egui::Response {
+    let error = ui.visuals().error_fg_color;
     let field = ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(hint)
+            .text_color_opt(wrong.then_some(error))
             .font(egui::FontId::proportional(TEXT))
             .desired_width(width)
             .min_size(egui::vec2(0.0, CONTROL))

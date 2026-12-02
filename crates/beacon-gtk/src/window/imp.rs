@@ -86,6 +86,9 @@ pub struct BrowserWindow {
 
     #[template_child]
     pub tab_scroller: TemplateChild<ScrolledWindow>,
+    /// The empty end of the tab row, past the new-tab button: room the chips may grow into.
+    #[template_child]
+    pub tab_row_spare: TemplateChild<gtk4::DrawingArea>,
     /// Row 2 (the tab strip's row) and row 3 (the nav toolbar). Held so fullscreen can
     /// hide the whole chrome, not just the header bar.
     #[template_child]
@@ -311,6 +314,7 @@ impl Default for BrowserWindow {
             headerbar: TemplateChild::default(),
             tab_strip: TemplateChild::default(),
             tab_scroller: TemplateChild::default(),
+            tab_row_spare: TemplateChild::default(),
             tab_row: TemplateChild::default(),
             nav_toolbar: TemplateChild::default(),
             content_stack: TemplateChild::default(),
@@ -601,8 +605,7 @@ impl BrowserWindow {
 
         // The engine can't refetch a view-source: page (the shell built it); re-run the
         // source flow instead.
-        if matches!(url.scheme(), "view-source" | "raw") {
-            let _ = self.get_sender().send_blocking(Message::LoadUrl(tab_id, url.to_string()));
+        if self.reload_view_source(tab_id, &url, false) {
             return;
         }
 
@@ -629,11 +632,23 @@ impl BrowserWindow {
         if Self::is_shell_rendered(&url) {
             return;
         }
-        if matches!(url.scheme(), "view-source" | "raw") {
-            let _ = self.get_sender().send_blocking(Message::LoadUrl(tab_id, url.to_string()));
+        if self.reload_view_source(tab_id, &url, true) {
             return;
         }
         self.send_reload(tab_id, handle, true);
+    }
+
+    /// Fetch the source again if `url` is a `view-source:`/`raw:` address. False when it is
+    /// not one.
+    fn reload_view_source(&self, tab_id: TabId, url: &url::Url, ignore_cache: bool) -> bool {
+        let Ok((mode, inner)) = GosubAddressParser::parse(url.as_str()) else {
+            return false;
+        };
+        let Some(raw) = source_mode(&mode) else {
+            return false;
+        };
+        self.load_view_source(tab_id, &inner, raw, Some(ignore_cache));
+        true
     }
 
     /// Mark the tab loading and ask the engine for the page again.
@@ -2918,9 +2933,11 @@ impl BrowserWindow {
         }
     }
 
-    /// Show the source of `inner` in the tab: fetch it, build the line-numbered page
-    /// and push it via `LoadHtml`. `raw` skips highlighting (the `raw:` prefix).
-    fn load_view_source(&self, tab_id: TabId, inner: &url::Url, raw: bool) {
+    /// Show the source of `inner` in the tab: have the engine fetch it, build the
+    /// line-numbered page and push it via `LoadHtml`. `raw` skips highlighting (the `raw:`
+    /// prefix). `reload` is `Some(ignore_cache)` when the user reloads the tab, so the cache
+    /// does not answer with the copy already shown.
+    fn load_view_source(&self, tab_id: TabId, inner: &url::Url, raw: bool, reload: Option<bool>) {
         let prefix = if raw { "raw:" } else { "view-source:" };
         let display = url::Url::parse(&format!("{prefix}{inner}")).unwrap_or_else(|_| inner.clone());
 
@@ -2943,16 +2960,12 @@ impl BrowserWindow {
         };
         let sender = self.get_sender();
         let inner = inner.clone();
-        // Read the UA off the engine here, on the main thread: the settings store is not
-        // reachable from the spawned task.
-        let user_agent = self
-            .engine
-            .borrow()
-            .as_ref()
-            .map(|e| e.settings().get_string("net.user_agent"))
-            .unwrap_or_default();
+        // Subscribed here, before the fetch is sent, so its answer cannot go past unseen.
+        let Some(events) = self.engine.borrow().as_ref().map(|e| e.subscribe_events()) else {
+            return;
+        };
         runtime().spawn(async move {
-            match beacon_core::source_page::load(&inner, !raw, user_agent).await {
+            match beacon_core::source_page::load(&inner, !raw, reload, &handle, events).await {
                 Ok(html) => {
                     let _ = handle
                         .send(EngineTabCommand::LoadHtml {
@@ -2996,6 +3009,9 @@ impl BrowserWindow {
                     url: t.url().to_string(),
                     pinned: t.is_pinned(),
                     active: Some(*id) == active,
+                    history: t
+                        .tab_handle()
+                        .and_then(|h| beacon_core::session::tab_history(t.url().as_str(), h.history(), t.saved_history())),
                 })
             })
             .collect();
@@ -3405,6 +3421,8 @@ impl BrowserWindow {
 
     /// Re-share the strip width whenever the viewport resizes. The horizontal adjustment's
     /// page size *is* the viewport width, and unlike the widget there is a signal for it.
+    /// The viewport only grows when the chips do, so a wider window shows up as a wider
+    /// spare area at the end of the row instead; that has its own hook.
     ///
     /// Also makes the wheel scroll the strip. A `ScrolledWindow` whose vertical policy is
     /// `never` does NOT fold a vertical wheel delta into horizontal motion by itself, so
@@ -3413,6 +3431,10 @@ impl BrowserWindow {
     fn setup_tab_strip_sizing(&self) {
         let window = self.obj().clone();
         self.tab_scroller.hadjustment().connect_page_size_notify(move |_| {
+            window.imp().relayout_tab_strip();
+        });
+        let window = self.obj().clone();
+        self.tab_row_spare.connect_resize(move |_, _, _| {
             window.imp().relayout_tab_strip();
         });
 
@@ -3470,8 +3492,10 @@ impl BrowserWindow {
     /// width stops shrinking and the strip scrolls instead, which is where
     /// `scroll_active_chip_into_view` takes over.
     fn relayout_tab_strip(&self) {
-        let avail = self.tab_scroller.width();
-        if avail <= 0 {
+        // The scroller is only as wide as the chips, so the room they have is the scroller
+        // plus the spare area past the new-tab button.
+        let avail = self.tab_scroller.width() + self.tab_row_spare.width();
+        if self.tab_scroller.width() <= 0 {
             return; // not allocated yet; the resize hook will call us again
         }
 
@@ -4311,6 +4335,20 @@ impl BrowserWindow {
         });
     }
 
+    /// Give the engine tab a saved history; it loads the entry the history was left on.
+    fn restore_engine_tab(&self, tab_id: TabId, history: gosub_engine::tab::History) {
+        let Some(handle) = self.tab_manager.lock().unwrap().get_tab(tab_id).and_then(|t| t.tab_handle()) else {
+            self.log("Tab has no engine handle yet");
+            return;
+        };
+        runtime().spawn(async move {
+            if let Err(e) = handle.send(EngineTabCommand::RestoreHistory { history }).await {
+                log::error!("restoring a tab's history failed: {e:?}");
+            }
+            let _ = handle.send(EngineTabCommand::ResumeDrawing { fps: 30 }).await;
+        });
+    }
+
     /// The tab id of the currently visible stack page, if any.
     pub(crate) fn active_tab_id(&self) -> Option<TabId> {
         // The tab manager is the truth, not the stack's visible child: core has to be able
@@ -5020,6 +5058,9 @@ impl BrowserWindow {
             Message::OpenTab(url, title) => {
                 self.open_tab(None, &url, &title);
             }
+            Message::OpenSessionTab(tab) => {
+                self.open_tab_with_history(None, &tab.url, "New Tab", tab.history);
+            }
             Message::OpenTabForeground(url, title) => {
                 // The explicit new-tab gesture switches to what it just made. `open_tab` alone
                 // does not activate, which is why Ctrl+T used to leave you on the old tab.
@@ -5069,7 +5110,7 @@ impl BrowserWindow {
 
                 // `view-source:`/`raw:` addresses render the target's source in-tab.
                 if let Some(raw) = source_mode(&view_mode) {
-                    self.load_view_source(tab_id, &url, raw);
+                    self.load_view_source(tab_id, &url, raw, None);
                     return;
                 }
 
@@ -5155,6 +5196,18 @@ impl BrowserWindow {
     /// Opens a new tab at the given position, with the given URL and title. If the position is None,
     /// the tab will be added at the end of the tab-bar.
     fn open_tab(&self, position: Option<usize>, url_str: &str, title: &str) -> Option<TabId> {
+        self.open_tab_with_history(position, url_str, title, None)
+    }
+
+    /// [`open_tab`](Self::open_tab), with a saved history for the engine tab to take instead
+    /// of loading `url_str` as a new page.
+    fn open_tab_with_history(
+        &self,
+        position: Option<usize>,
+        url_str: &str,
+        title: &str,
+        history: Option<gosub_engine::tab::History>,
+    ) -> Option<TabId> {
         let Ok((render_mode, url)) = GosubAddressParser::parse(url_str) else {
             self.log("Cannot parse URL");
             return None;
@@ -5181,6 +5234,7 @@ impl BrowserWindow {
         };
         self.beacon.borrow_mut().bind_engine_tab(handle.tab_id, tab_id);
         tab.set_tab_handle(handle);
+        tab.set_saved_history(history.clone());
 
         let shell = Self::is_shell_rendered(&url);
         if shell {
@@ -5202,7 +5256,9 @@ impl BrowserWindow {
         self.refresh_tabs();
 
         if let Some(raw) = source_mode(&render_mode) {
-            self.load_view_source(tab_id, &url, raw);
+            self.load_view_source(tab_id, &url, raw, None);
+        } else if let Some(history) = history.filter(|_| !shell) {
+            self.restore_engine_tab(tab_id, history);
         } else if !shell {
             self.navigate_engine_tab(tab_id, url.as_str());
         }

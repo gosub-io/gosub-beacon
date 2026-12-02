@@ -42,6 +42,8 @@ mod imp {
         pub(crate) pending: RefCell<Vec<Handoff>>,
         /// Set once the app shuts down: windows going away then leave the session as it was.
         pub(crate) quitting: Cell<bool>,
+        /// What the session file holds, as `session::fingerprint` sees it.
+        pub(crate) session: RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -105,6 +107,9 @@ mod imp {
 
         // Quitting leaves the windows open; their engines stop before `run` returns.
         fn shutdown(&self) {
+            // Tab changes saved the session as they happened; this adds where each page was
+            // scrolled to, which only the engines still know.
+            self.obj().write_session(true);
             self.quitting.set(true);
             for window in self.obj().windows() {
                 if let Ok(window) = window.downcast::<BrowserWindow>() {
@@ -118,9 +123,20 @@ mod imp {
     impl GtkApplicationImpl for Application {
         // A closed window, the last one included, stops its engine as it goes. Closing one
         // of several regular windows takes it out of the session; closing the last one
-        // leaves the session for the next start.
+        // writes the session for the next start, scroll offsets included.
         fn window_removed(&self, window: &gtk4::Window) {
             let regular = window.downcast_ref::<BrowserWindow>().is_some_and(|w| !w.imp().private.get());
+            // The last regular window is still listed here, and its engines still know where
+            // each page was scrolled to: what quitting writes, closing it writes too.
+            let last = regular
+                && !self
+                    .obj()
+                    .windows()
+                    .iter()
+                    .any(|w| w != window && w.downcast_ref::<BrowserWindow>().is_some_and(|w| !w.imp().private.get()));
+            if last && !self.quitting.get() {
+                self.obj().write_session(true);
+            }
             if let Some(window) = window.downcast_ref::<BrowserWindow>() {
                 window.imp().shutdown_engine();
             }
@@ -151,9 +167,16 @@ impl Application {
             .map_or_else(|| BrowserWindow::new(self, false), |w| w.downcast().unwrap())
     }
 
-    /// Persist every regular window's tabs as the session, the most recently focused window
-    /// first. Nothing while none is open: closing the last one keeps the session it had.
+    /// Save the session when a tab changed what it holds; a scroll alone waits for quit or for
+    /// the last window to close.
     pub(crate) fn save_session(&self) {
+        self.write_session(false);
+    }
+
+    /// Persist every regular window's tabs as the session, the most recently focused window
+    /// first: unless `always`, only when that differs from what the file holds. Nothing while
+    /// no regular window is open.
+    fn write_session(&self, always: bool) {
         let windows: Vec<_> = self
             .windows()
             .into_iter()
@@ -162,9 +185,19 @@ impl Application {
             .map(|w| w.imp().session_tabs())
             .filter(|tabs| !tabs.is_empty())
             .collect();
-        if !windows.is_empty() {
-            beacon_core::session::save_windows(&windows);
+        if windows.is_empty() {
+            return;
         }
+        let fingerprint = windows
+            .iter()
+            .map(|tabs| beacon_core::session::fingerprint(tabs))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !always && *self.imp().session.borrow() == fingerprint {
+            return;
+        }
+        beacon_core::session::save_windows(&windows);
+        *self.imp().session.borrow_mut() = fingerprint;
     }
 
     /// A new window for another launch: it starts on `urls` alone, or the home page.

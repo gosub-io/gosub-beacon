@@ -162,8 +162,7 @@ pub struct BeaconBrowser {
     forward: Vec<(beacon_core::tab::HistoryEntryId, url::Url)>,
     session: Vec<beacon_core::session::SessionTab>,
     /// What was last written to the session file, so the same thing is not written again.
-    /// `TabsChanged` also fires for a new title or favicon, and neither of those is a
-    /// session change.
+    /// `TabsChanged` also fires for a new favicon, which is not a session change.
     session_written: String,
 
     /// Hit tests the shell has asked for and the engine has not answered yet, and the last
@@ -523,7 +522,7 @@ impl BeaconBrowser {
                         self.show_error_page(*tab_id, url.as_str(), error);
                     }
                 }
-                BeaconEvent::TabsChanged => self.save_session(),
+                BeaconEvent::TabsChanged => self.save_session(false),
                 _ => {}
             }
             self.pending.push(Outgoing::Core(event));
@@ -556,8 +555,9 @@ impl BeaconBrowser {
     ///
     /// Done here rather than asked of the shell: a session that only some frontends save is
     /// worse than none, and this layer already sees every change to the tab list. A private
-    /// browser writes nothing -- that is most of what makes it private.
-    fn save_session(&mut self) {
+    /// browser writes nothing -- that is most of what makes it private. Unless `always`, only
+    /// when that differs from what the file holds.
+    fn save_session(&mut self, always: bool) {
         if self.private {
             return;
         }
@@ -571,6 +571,9 @@ impl BeaconBrowser {
                     url: tab.url().to_string(),
                     pinned: tab.is_pinned(),
                     active: Some(*id) == active,
+                    history: tab
+                        .tab_handle()
+                        .and_then(|h| beacon_core::session::tab_history(tab.url().as_str(), h.history(), tab.saved_history())),
                 })
             })
             .collect();
@@ -581,15 +584,11 @@ impl BeaconBrowser {
             return;
         }
 
-        // `TabsChanged` also fires for a new title and a new favicon, neither of which is a
-        // session change -- so a page that updates its title while loading would otherwise
-        // rewrite this file several times for nothing.
-        let fingerprint = session
-            .iter()
-            .map(|tab| format!("{}{}{}", u8::from(tab.active), u8::from(tab.pinned), tab.url))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if fingerprint == self.session_written {
+        // `TabsChanged` also fires for a new favicon, which is not a session change, so only
+        // what the session keeps is compared. The shown entry's title is kept: a new one
+        // does rewrite the file.
+        let fingerprint = beacon_core::session::fingerprint(&session);
+        if fingerprint == self.session_written && !always {
             return;
         }
         self.session_written = fingerprint;
@@ -638,6 +637,12 @@ impl BeaconBrowser {
     /// Shared by `beacon_open_tab` and `beacon_reopen_closed_tab` so a reopened tab is in
     /// every respect an ordinary one.
     fn open_tab_at(&mut self, address: &str, position: Option<usize>) -> u64 {
+        self.open_tab_with_history(address, position, None)
+    }
+
+    /// [`open_tab_at`](Self::open_tab_at), with a saved history for the engine tab to take
+    /// instead of loading `address` as a new page.
+    fn open_tab_with_history(&mut self, address: &str, position: Option<usize>, history: Option<gosub_engine::tab::History>) -> u64 {
         let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse(address) else {
             return 0;
         };
@@ -651,6 +656,7 @@ impl BeaconBrowser {
             return 0;
         };
         tab.set_tab_handle(engine_handle.clone());
+        tab.set_saved_history(history.clone());
         tab.set_loading(true);
 
         let tab_id = tab.id();
@@ -658,7 +664,10 @@ impl BeaconBrowser {
         self.beacon.bind_engine_tab(engine_handle.tab_id, tab_id);
         self.beacon.mru_mut().insert_unused(tab_id);
 
-        self.load(tab_id, address);
+        match history.filter(|_| source_mode(&mode).is_none()) {
+            Some(history) => self.send_and_draw(tab_id, TabCommand::RestoreHistory { history }),
+            None => self.load(tab_id, address),
+        }
         self.handle_for(tab_id)
     }
 
@@ -668,6 +677,12 @@ impl BeaconBrowser {
     /// tab, a restarted worker -- so `view-source:` typed into the address bar and
     /// `beacon_view_source` cannot end up meaning different things.
     fn load(&mut self, tab_id: TabId, address: &str) {
+        self.load_reloading(tab_id, address, None);
+    }
+
+    /// [`load`](Self::load), where `reload` is `Some(ignore_cache)` when the user reloads the
+    /// tab. Only a source view uses it: a page the engine loaded is reloaded by the engine.
+    fn load_reloading(&mut self, tab_id: TabId, address: &str, reload: Option<bool>) {
         // Answering a question loads its page again, so one left open past here would
         // pull the tab back from wherever it is going now.
         self.questions.retain(|_, question| question.tab_id != tab_id);
@@ -675,7 +690,7 @@ impl BeaconBrowser {
             return;
         };
         match source_mode(&mode) {
-            Some(highlighted) => self.load_source(tab_id, url, highlighted),
+            Some(highlighted) => self.load_source(tab_id, url, highlighted, reload),
             None => {
                 {
                     let mut tabs = self.tabs.lock().unwrap();
@@ -692,10 +707,10 @@ impl BeaconBrowser {
 
     /// Show the source of `inner` in `tab_id`, highlighted or raw.
     ///
-    /// The engine cannot do this itself: it has no embedder-facing "fetch me this URL", so
-    /// the bytes are fetched beside it and the marked-up result is pushed in as a page.
-    /// `beacon_core::source_page` owns both halves, and the GTK shell renders the same one.
-    fn load_source(&mut self, tab_id: TabId, inner: url::Url, highlighted: bool) {
+    /// The engine fetches the bytes (with the zone's cookies) and the marked-up result is
+    /// pushed in as a page. `beacon_core::source_page` owns both halves, and the GTK shell
+    /// renders the same one. `reload` as for [`load_reloading`](Self::load_reloading).
+    fn load_source(&mut self, tab_id: TabId, inner: url::Url, highlighted: bool, reload: Option<bool>) {
         let prefix = if highlighted { "view-source:" } else { "raw:" };
         let display = url::Url::parse(&format!("{prefix}{inner}")).unwrap_or_else(|_| inner.clone());
 
@@ -712,11 +727,10 @@ impl BeaconBrowser {
         };
         let Some(handle) = handle else { return };
 
-        // Read the user agent here, on this thread: the settings store is not reachable
-        // from the spawned task.
-        let user_agent = self.engine.settings().get_string("net.user_agent");
+        // Subscribed here, before the fetch is sent, so its answer cannot go past unseen.
+        let events = self.engine.subscribe_events();
         runtime().spawn(async move {
-            let html = match beacon_core::source_page::load(&inner, highlighted, user_agent).await {
+            let html = match beacon_core::source_page::load(&inner, highlighted, reload, &handle, events).await {
                 Ok(html) => html,
                 // A source view that failed is a failed navigation like any other, and gets
                 // the same page rather than an empty tab.
@@ -935,7 +949,10 @@ fn last_error(field: impl FnOnce(&StartupError) -> Option<String>) -> *mut c_cha
 #[no_mangle]
 pub unsafe extern "C" fn beacon_free(browser: *mut BeaconBrowser) {
     if !browser.is_null() {
-        let browser = *unsafe { Box::from_raw(browser) };
+        let mut browser = *unsafe { Box::from_raw(browser) };
+        // A scroll fires no `TabsChanged`, so where each page was scrolled to is written
+        // here, while the engine still knows it.
+        browser.save_session(true);
         let BeaconBrowser { engine, .. } = browser;
         // `shutdown` blocks on the runtime, and blocking inside one panics: a host calling
         // this from a Tokio task would abort. A thread of its own is inside none.
@@ -1234,7 +1251,7 @@ pub unsafe extern "C" fn beacon_reload(browser: *mut BeaconBrowser, ignore_cache
     let address = active.and_then(|tab_id| b.tabs.lock().unwrap().get_tab(tab_id).map(|t| t.url().to_string()));
     if let (Some(tab_id), Some(address)) = (active, address) {
         if matches!(address.split(':').next(), Some("view-source" | "raw")) {
-            b.load(tab_id, &address);
+            b.load_reloading(tab_id, &address, Some(ignore_cache));
             return;
         }
     }
