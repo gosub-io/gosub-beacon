@@ -813,6 +813,7 @@ dependencies = [
  "beacon-profile",
  "clap",
  "dirs",
+ "gosub_config",
  "gosub_engine",
  "gosub_render_pipeline",
  "gosub_shared",
