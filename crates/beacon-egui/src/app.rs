@@ -776,8 +776,10 @@ impl BeaconApp {
                 } => self.accept_download(tab_id, offer, url, &suggested_filename),
                 #[cfg(target_os = "android")]
                 BeaconEvent::DownloadChanged(id) => self.publish_when_finished(id),
-                // No bubble at the control here: the message is enough to fix the field.
-                BeaconEvent::FormInvalid { message, .. } => self.toasts.push(message),
+                // No bubble at the control here: the message is enough to fix the field. A tab
+                // in the background says nothing over the page in front.
+                BeaconEvent::FormInvalid { tab_id, message, .. } if self.active() == Some(tab_id) => self.toasts.push(message),
+                BeaconEvent::FormInvalid { .. } => {}
                 // The desktop egui frontend has no save dialog or pickers yet.
                 #[cfg(not(target_os = "android"))]
                 BeaconEvent::PickerRequested { .. } | BeaconEvent::DownloadOffered { .. } | BeaconEvent::DownloadChanged(_) => {}

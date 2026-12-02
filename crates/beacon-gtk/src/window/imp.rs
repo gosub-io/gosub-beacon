@@ -4777,14 +4777,15 @@ impl BrowserWindow {
     /// after a few seconds, when the next one comes, or when the page moves under it (see
     /// [`Self::hide_invalid`]).
     fn show_invalid(&self, tab_id: TabId, anchor: (f32, f32, f32, f32), message: &str) {
-        self.hide_invalid(None);
         let Some(area) = self.render_areas.borrow().get(&tab_id).cloned() else {
             return;
         };
-        // A tab in the background has no area on screen to point at.
+        // A tab in the background has no area on screen to point at, and leaves the bubble of
+        // the tab in front alone.
         if !area.is_mapped() {
             return;
         }
+        self.hide_invalid(None);
         let window = self.obj();
         let zoom = self.tab_zoom.borrow().get(&tab_id).map_or(1.0, |z| z.get());
         let (x, y, width, height) = anchor;
@@ -5284,8 +5285,14 @@ impl BrowserWindow {
             let resize_handle = handle.clone();
             let resize_zoom = zoom.clone();
             let resize_last_viewport = self.last_viewport.clone();
+            let resize_window = self.obj().downgrade();
+            let resize_tab_id = tab.id();
             area.connect_resize(move |area, w, h| {
                 use gosub_render_pipeline::render::DEVICE_PIXEL_RATIO;
+                // The page reflows under the bubble: it would point at where the control was.
+                if let Some(window) = resize_window.upgrade() {
+                    window.imp().hide_invalid(Some(resize_tab_id));
+                }
                 let z = resize_zoom.get();
                 // Rasterize at ceil(display scale × zoom) so zoomed-in pages stay sharp;
                 // capped because tile memory grows with its square.
@@ -5805,6 +5812,7 @@ impl BrowserWindow {
                 presented,
             } => self.on_identity_asked(tab_id, url, status, message, presented),
             BeaconEvent::TabCrashed(tab_id, _) => {
+                self.hide_invalid(Some(tab_id));
                 self.render_areas.borrow_mut().remove(&tab_id);
             }
             BeaconEvent::HoverUrl(tab_id, url) => {
