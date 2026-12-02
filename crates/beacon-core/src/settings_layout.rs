@@ -193,7 +193,9 @@ pub fn arrange(settings: Vec<SettingRow>) -> Vec<Group> {
     arrange_by(LAYOUT, settings)
 }
 
-fn arrange_by(layout: &[GroupSpec], settings: Vec<SettingRow>) -> Vec<Group> {
+fn arrange_by(layout: &[GroupSpec], mut settings: Vec<SettingRow>) -> Vec<Group> {
+    // Patterns place their keys in key order, whatever order the caller has them in.
+    settings.sort_by(|a, b| a.info.key.cmp(&b.info.key));
     let mut left: Vec<Option<SettingRow>> = settings.into_iter().map(Some).collect();
     let mut groups = Vec::new();
 
@@ -319,6 +321,27 @@ mod tests {
                     vec!["f.size".to_string(), "f.scale".to_string()],
                     vec!["f.family.standard".into(), "f.family.mono".into(), "f.family.serif".into()],
                 ],
+            )]
+        );
+    }
+
+    #[test]
+    fn a_pattern_places_its_keys_in_key_order_whatever_the_input_order() {
+        const LAYOUT: &[GroupSpec] = &[GroupSpec {
+            title: "Fonts",
+            rows: &[&["f.family.*"]],
+        }];
+        let mut settings = rows(&["f.family.mono", "f.family.sans", "f.family.serif"]);
+        settings.reverse();
+        assert_eq!(
+            keys(&arrange_by(LAYOUT, settings)),
+            [(
+                "Fonts".to_string(),
+                vec![vec![
+                    "f.family.mono".to_string(),
+                    "f.family.sans".to_string(),
+                    "f.family.serif".to_string()
+                ]],
             )]
         );
     }

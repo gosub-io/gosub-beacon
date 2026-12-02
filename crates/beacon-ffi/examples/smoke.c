@@ -763,7 +763,7 @@ int main(void) {
     CHECK(size && strcmp(size, "20 MiB") == 0, "and shows in one (%s)", size ? size : "null");
     beacon_string_free(size);
     CHECK(!beacon_setting_set(browser, "net.document.max_bytes", "lots"), "text that is no size is refused");
-    beacon_setting_reset(browser, "net.document.max_bytes");
+    CHECK(beacon_setting_reset(browser, "net.document.max_bytes"), "and reset puts it back");
 
     beacon_settings_snapshot(browser, "useragent.fonts.minimum_size");
     char *name = beacon_setting_value_name(browser, 0);
