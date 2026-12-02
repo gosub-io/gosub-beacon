@@ -621,6 +621,8 @@ mod tests {
             url: &url,
             settings,
             tab: &TabView::default(),
+            initiator: None,
+            form: None,
         };
         provider(&req).map(|page| page.html)
     }
