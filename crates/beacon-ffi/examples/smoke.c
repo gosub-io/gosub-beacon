@@ -474,6 +474,54 @@ int main(void) {
     beacon_close_tab(browser, picker_tab);
     pump(browser);
 
+    /* ── 5c. form validation ───────────────────────────────────────────── */
+    printf("\nform validation\n");
+    const char *page_form = "/tmp/beacon-ffi-form.html";
+    char url_form[256];
+    snprintf(url_form, sizeof url_form, "file://%s", page_form);
+    CHECK(write_page(page_form,
+                     "<form action=\"/sent\"><input name=\"q\" required style=\"position:absolute;left:100px;"
+                     "top:50px;width:160px;height:24px;margin:0;border:0;padding:0\">"
+                     "<button style=\"position:absolute;left:100px;top:150px;width:80px;height:24px;margin:0;"
+                     "border:0;padding:0\">go</button></form>"),
+          "the form page is written");
+    BeaconTabId form_tab = beacon_open_tab(browser, url_form);
+    beacon_set_viewport(browser, form_tab, 1024, 768, 1.0f);
+    CHECK(settle(browser, form_tab, 15000), "the form page finishes loading");
+    CHECK(wait_for_frame(browser, form_tab, 10000), "and renders");
+    BeaconRect invalid = {0};
+    CHECK(!beacon_form_invalid_anchor(browser, &invalid), "no submit has been stopped yet");
+    beacon_mouse_move(browser, form_tab, 140.0f, 162.0f);
+    beacon_mouse_down(browser, form_tab, 140.0f, 162.0f, BEACON_BUTTON_LEFT);
+    beacon_mouse_up(browser, form_tab, 140.0f, 162.0f, BEACON_BUTTON_LEFT);
+    {
+        BeaconEvent events[64];
+        char why[128] = "";
+        int stopped = 0;
+        for (int waited = 0; waited < 5000 && !stopped; waited += 50) {
+            size_t n;
+            while ((n = beacon_poll_events(browser, events, 64)) > 0 && !stopped) {
+                for (size_t i = 0; i < n; i++) {
+                    if (events[i].kind == BEACON_FORM_INVALID && events[i].tab == form_tab) {
+                        stopped = 1;
+                        if (events[i].text) {
+                            snprintf(why, sizeof why, "%s", events[i].text);
+                        }
+                    }
+                }
+            }
+            sleep_ms(50);
+        }
+        CHECK(stopped, "submitting with the required field empty is stopped");
+        CHECK(strcmp(why, "Please fill out this field.") == 0, "the event says why (%s)", why);
+        CHECK(beacon_form_invalid_anchor(browser, &invalid), "the anchor is readable after the event");
+        CHECK(invalid.x == 100.0f && invalid.y == 50.0f && invalid.height == 24.0f,
+              "the anchor is the empty field's box (%.0f,%.0f %.0fx%.0f)", invalid.x, invalid.y, invalid.width,
+              invalid.height);
+    }
+    beacon_close_tab(browser, form_tab);
+    pump(browser);
+
     /* ── 6. bookmarks and downloads ────────────────────────────────────── */
     printf("\nbookmarks and downloads\n");
     CHECK(!beacon_tab_is_bookmarked(browser, tab), "a page starts unbookmarked");

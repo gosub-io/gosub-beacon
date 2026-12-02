@@ -304,6 +304,25 @@ impl Beacon {
                 None => Vec::new(),
             },
 
+            EngineEvent::FormInvalid {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                message,
+            } => match self.tab_for_engine(tab_id) {
+                Some(our_id) => vec![BeaconEvent::FormInvalid {
+                    tab_id: our_id,
+                    x,
+                    y,
+                    width,
+                    height,
+                    message,
+                }],
+                None => Vec::new(),
+            },
+
             // The tab's engine worker died. The tab stays in the strip, marked crashed, so
             // the frontend can offer to reload it rather than taking the browser down.
             EngineEvent::TabCrashed { tab_id, error, .. } => {
@@ -1047,6 +1066,39 @@ mod tests {
             cursor: CursorShape::Pointer,
         });
         assert_eq!(out, vec![BeaconEvent::CursorChanged(tab_id, Cursor::Pointer)]);
+    }
+
+    #[test]
+    fn a_stopped_submit_asks_the_frontend_to_say_why() {
+        let (mut beacon, tab_id, engine_id) = beacon_with_tab();
+        let out = beacon.on_engine_event(EngineEvent::FormInvalid {
+            tab_id: engine_id,
+            x: 10.0,
+            y: 20.0,
+            width: 120.0,
+            height: 24.0,
+            message: "Please fill out this field.".into(),
+        });
+        assert_eq!(
+            out,
+            vec![BeaconEvent::FormInvalid {
+                tab_id,
+                x: 10.0,
+                y: 20.0,
+                width: 120.0,
+                height: 24.0,
+                message: "Please fill out this field.".into(),
+            }]
+        );
+        let other = beacon.on_engine_event(EngineEvent::FormInvalid {
+            tab_id: EngineTabId::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            message: String::new(),
+        });
+        assert!(other.is_empty(), "no tab of ours: {other:?}");
     }
 
     #[test]

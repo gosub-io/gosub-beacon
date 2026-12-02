@@ -165,6 +165,23 @@ pub unsafe extern "C" fn beacon_picker_close(browser: *mut BeaconBrowser, tab: u
     b.send(tab_id, TabCommand::PickerClosed);
 }
 
+// ── form validation ──────────────────────────────────────────────────────────
+
+/// The border box of the control the last `BEACON_FORM_INVALID` was about, in unzoomed
+/// viewport CSS px. False, leaving `out` untouched, when no submit was stopped yet.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`]; `out` a valid `BeaconRect*`.
+#[no_mangle]
+pub unsafe extern "C" fn beacon_form_invalid_anchor(browser: *mut BeaconBrowser, out: *mut crate::BeaconRect) -> bool {
+    let b = browser!(browser, false);
+    let (Some(anchor), false) = (b.invalid_anchor, out.is_null()) else {
+        return false;
+    };
+    unsafe { std::ptr::write(out, anchor) };
+    true
+}
+
 // ── the page's source ────────────────────────────────────────────────────────
 
 /// Open the source of `tab` in a new tab, highlighted unless `raw`. Returns the new tab's

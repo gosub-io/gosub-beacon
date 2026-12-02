@@ -101,7 +101,11 @@ typedef enum {
     BEACON_CLIPBOARD_WRITE = 21,
     /* A text field in `tab` asked for a paste. Read the clipboard's text and send it with
      * beacon_text_input; send nothing when it holds no text. */
-    BEACON_PASTE_REQUESTED = 22
+    BEACON_PASTE_REQUESTED = 22,
+    /* A form submit in `tab` was stopped: a control fails its constraints (required,
+     * pattern, a length, a range) and has the focus now. `text` says why; show it next to
+     * the control, whose box beacon_form_invalid_anchor gives. Nothing was sent. */
+    BEACON_FORM_INVALID = 23
 } BeaconEventKind;
 
 typedef struct {
@@ -540,6 +544,10 @@ typedef enum {
 /* The border box of the control that asked, from the last BEACON_PICKER event. False,
  * leaving *out untouched, when none has. */
 bool beacon_picker_anchor(BeaconBrowser *browser, BeaconRect *out);
+
+/* The border box of the control the last BEACON_FORM_INVALID was about. False, leaving
+ * *out untouched, when no submit was stopped yet. */
+bool beacon_form_invalid_anchor(BeaconBrowser *browser, BeaconRect *out);
 /* The control's min, max and step attributes as written, from the last BEACON_PICKER
  * event, for greying out what the control would refuse. NULL when absent. Free with
  * beacon_string_free. */

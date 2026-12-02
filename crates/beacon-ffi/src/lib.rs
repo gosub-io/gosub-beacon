@@ -187,6 +187,9 @@ pub struct BeaconBrowser {
     /// The last picker request, read back by `beacon_picker_anchor` and friends after the
     /// `BEACON_PICKER` event carrying the kind and value.
     picker: Option<PickerDetails>,
+    /// The control the last `BEACON_FORM_INVALID` was about, read back by
+    /// `beacon_form_invalid_anchor`.
+    invalid_anchor: Option<BeaconRect>,
     /// What failed loads asked the user and the shell has not answered yet, at most one per
     /// tab, keyed by the id the event carries. What is trusted or made is what is kept here,
     /// never something the shell hands back.
@@ -302,6 +305,7 @@ pub enum BeaconEventKind {
     IdentityRefused = 20,
     ClipboardWrite = 21,
     PasteRequested = 22,
+    FormInvalid = 23,
 }
 
 /// A rectangle in the page, in unzoomed CSS px of the viewport.
@@ -896,6 +900,7 @@ unsafe fn new_browser(config: *const BeaconConfig) -> anyhow::Result<Box<BeaconB
         offers: HashMap::new(),
         next_offer: 1,
         picker: None,
+        invalid_anchor: None,
         questions: HashMap::new(),
         next_question: 1,
         pending: Vec::new(),
@@ -2333,6 +2338,18 @@ pub unsafe extern "C" fn beacon_poll_events(browser: *mut BeaconBrowser, out: *m
                         PickerKind::Week => 5.0,
                     };
                     (BeaconEventKind::Picker, Some(tab_id), Some(value), kind)
+                }
+                // As for a picker: one slot, the message as the text, the box read back.
+                BeaconEvent::FormInvalid {
+                    tab_id,
+                    x,
+                    y,
+                    width,
+                    height,
+                    message,
+                } => {
+                    b.invalid_anchor = Some(BeaconRect { x, y, width, height });
+                    (BeaconEventKind::FormInvalid, Some(tab_id), Some(message), 0.0)
                 }
                 BeaconEvent::Log(message) => (BeaconEventKind::Log, None, Some(message), 0.0),
             },
