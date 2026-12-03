@@ -163,11 +163,7 @@ fn show_row(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, St
         ui.add(egui::Label::new(egui::RichText::new(key).size(SMALL).monospace().weak()).wrap());
     }
 
-    let mut about = row
-        .info
-        .kind
-        .map_or_else(|| row.info.default.type_name(), SettingKind::name)
-        .to_string();
+    let mut about = row.type_name().to_string();
     if let Some(constraint) = row
         .constraint()
         .filter(|_| !matches!(row.info.constraint, Some(Constraint::Enum(_))) && row.info.kind.is_none())
