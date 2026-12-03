@@ -368,8 +368,12 @@ impl Page {
                 if let Some(special) = special.upgrade() {
                     special.set_text(info.special_name(&value).unwrap_or(""));
                 }
-                if page.selected.borrow().as_deref() == Some(info.key.as_str()) {
-                    // Later: the edit may come from a widget in the panel being rebuilt.
+                // Later: the edit may come from a widget in the line or the panel being rebuilt.
+                if !modified && page.modified_only.is_active() {
+                    // Back to its default, the key no longer passes "Modified only".
+                    let page = Rc::downgrade(&page);
+                    glib::idle_add_local_once(move || with(&page, |page| page.populate()));
+                } else if page.selected.borrow().as_deref() == Some(info.key.as_str()) {
                     let page = Rc::downgrade(&page);
                     glib::idle_add_local_once(move || with(&page, |page| page.show_detail()));
                 }
@@ -1153,6 +1157,46 @@ mod tests {
             page.populate();
             let alive = old.iter().filter(|w| w.upgrade().is_some()).count();
             assert_eq!(alive, 0, "{alive} of {} old rows still alive", old.len());
+        });
+    }
+
+    #[test]
+    fn a_reset_under_modified_only_drops_the_key() {
+        with_gtk(|| {
+            let config = gosub_engine::default_settings();
+            assert!(settings::set(&config, "net.http.max_redirects", Setting::UInt(3)));
+            assert!(settings::set(&config, "useragent.fonts.scale", Setting::Float(1.5)));
+            let (_root, page) = new_page(config);
+            page.simple.set_active(false);
+            page.modified_only.set_active(true);
+            let keys = |page: &Page| page.rows.borrow().iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+            assert_eq!(keys(&page), ["net.http.max_redirects", "useragent.fonts.scale"]);
+            assert!(page.count.text().starts_with("2 of "), "{}", page.count.text());
+
+            let find = |key: &str| {
+                page.rows
+                    .borrow()
+                    .iter()
+                    .find(|r| r.key == key)
+                    .map(|r| (r.widget.clone(), r.apply.clone()))
+            };
+            let (widget, apply) = find("net.http.max_redirects").unwrap();
+            page.list.select_row(Some(&widget));
+            assert!(apply(&Setting::UInt(20)), "the default");
+            while glib::MainContext::default().iteration(false) {}
+            assert_eq!(keys(&page), ["useragent.fonts.scale"]);
+            assert!(page.count.text().starts_with("1 of "), "{}", page.count.text());
+            assert_eq!(*page.selected.borrow(), None);
+
+            // An unselected key goes too, and a change that stays modified keeps its line.
+            let (_, apply) = find("useragent.fonts.scale").unwrap();
+            assert!(apply(&Setting::Float(1.25)));
+            while glib::MainContext::default().iteration(false) {}
+            assert_eq!(keys(&page), ["useragent.fonts.scale"]);
+            assert!(apply(&Setting::Float(1.0)));
+            while glib::MainContext::default().iteration(false) {}
+            assert!(keys(&page).is_empty());
+            assert!(page.count.text().starts_with("0 of "), "{}", page.count.text());
         });
     }
 
