@@ -52,6 +52,11 @@ struct Row {
 
 /// Build the config page for `config`.
 pub fn build(config: Config) -> Widget {
+    new_page(config).0
+}
+
+/// The config page's widget and the page behind it, which lives as long as the widget.
+fn new_page(config: Config) -> (Widget, Rc<Page>) {
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     root.set_hexpand(true);
     root.set_vexpand(true);
@@ -170,10 +175,13 @@ pub fn build(config: Config) -> Widget {
     });
 
     // Every handler holds the page weakly; the page lives as long as its widgets.
-    root.connect_destroy(move |_| {
-        let _ = &page;
+    root.connect_destroy({
+        let page = page.clone();
+        move |_| {
+            let _ = &page;
+        }
     });
-    root.upcast()
+    (root.upcast(), page)
 }
 
 fn with(page: &Weak<Page>, f: impl FnOnce(&Rc<Page>)) {
@@ -326,13 +334,16 @@ impl Page {
 
         // Pushes an edit into the store and updates the line, and the panel when this key is
         // the one it shows. Setting a value equal to the default removes the override
-        // instead, so the persisted store only ever holds real customizations.
+        // instead, so the persisted store only ever holds real customizations. The line's
+        // own widgets hold this, so it holds them weakly; a strong ref would keep every
+        // line alive after the table is rebuilt.
         let on_change: Rc<dyn Fn(Setting) -> bool> = Rc::new({
             let page = Rc::downgrade(self);
             let info = info.clone();
-            let widget = widget.clone();
-            let reset = reset.clone();
-            let special = special.clone();
+            let widget = widget.downgrade();
+            let modified_badge = modified_badge.downgrade();
+            let reset = reset.downgrade();
+            let special = special.downgrade();
             move |value: Setting| {
                 let Some(page) = page.upgrade() else {
                     return false;
@@ -341,14 +352,22 @@ impl Page {
                     return false;
                 }
                 let modified = value != info.default;
-                if modified {
-                    widget.add_css_class("modified");
-                } else {
-                    widget.remove_css_class("modified");
+                if let Some(widget) = widget.upgrade() {
+                    if modified {
+                        widget.add_css_class("modified");
+                    } else {
+                        widget.remove_css_class("modified");
+                    }
                 }
-                modified_badge.set_visible(modified);
-                reset.set_visible(modified);
-                special.set_text(info.special_name(&value).unwrap_or(""));
+                if let Some(badge) = modified_badge.upgrade() {
+                    badge.set_visible(modified);
+                }
+                if let Some(reset) = reset.upgrade() {
+                    reset.set_visible(modified);
+                }
+                if let Some(special) = special.upgrade() {
+                    special.set_text(info.special_name(&value).unwrap_or(""));
+                }
                 if page.selected.borrow().as_deref() == Some(info.key.as_str()) {
                     // Later: the edit may come from a widget in the panel being rebuilt.
                     let page = Rc::downgrade(&page);
@@ -390,11 +409,13 @@ impl Page {
         // Working in a row's editor selects the row, so the panel follows the keyboard.
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_enter({
-            let list = self.list.clone();
-            let widget = widget.clone();
+            let list = self.list.downgrade();
+            let widget = widget.downgrade();
             move |_| {
-                if !widget.is_selected() {
-                    list.select_row(Some(&widget));
+                if let (Some(list), Some(widget)) = (list.upgrade(), widget.upgrade()) {
+                    if !widget.is_selected() {
+                        list.select_row(Some(&widget));
+                    }
                 }
             }
         });
@@ -422,9 +443,13 @@ impl Page {
         let edit = gtk4::Button::with_label("Edit");
         edit.set_tooltip_text(Some("Edit the list in the panel"));
         edit.connect_clicked({
-            let list = self.list.clone();
-            let widget = widget.clone();
-            move |_| list.select_row(Some(&widget))
+            let list = self.list.downgrade();
+            let widget = widget.downgrade();
+            move |_| {
+                if let (Some(list), Some(widget)) = (list.upgrade(), widget.upgrade()) {
+                    list.select_row(Some(&widget));
+                }
+            }
         });
         line.append(&edit);
         let setter = Box::new(move |v: &Setting| summary.set_text(&list_text(v)));
@@ -1105,6 +1130,30 @@ mod tests {
             info: SettingInfo::new(key, "", default),
             current,
         }
+    }
+
+    /// Run `f` on the thread GTK runs on in tests. Skipped without a display, which CI's
+    /// test job does not have.
+    fn with_gtk(f: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            eprintln!("no display: GTK test skipped");
+            return;
+        }
+        gtk4::test_synced(f);
+    }
+
+    #[test]
+    fn a_rebuilt_table_lets_go_of_its_old_rows() {
+        with_gtk(|| {
+            let (_root, page) = new_page(gosub_engine::default_settings());
+            // The advanced view: every key, so every kind of editor.
+            page.simple.set_active(false);
+            let old: Vec<_> = page.rows.borrow().iter().map(|r| r.widget.downgrade()).collect();
+            assert!(old.len() > 10);
+            page.populate();
+            let alive = old.iter().filter(|w| w.upgrade().is_some()).count();
+            assert_eq!(alive, 0, "{alive} of {} old rows still alive", old.len());
+        });
     }
 
     #[test]
