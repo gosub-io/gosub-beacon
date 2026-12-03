@@ -1136,10 +1136,12 @@ mod tests {
         }
     }
 
-    /// Run `f` on the thread GTK runs on in tests. Skipped without a display, which CI's
-    /// test job does not have.
+    /// Run `f` on the thread GTK runs on in tests. Without a display it is skipped
+    /// locally, but fails when `CI` is set: CI runs the tests under Xvfb, so a missing
+    /// display there means the GTK tests would silently stop running.
     fn with_gtk(f: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            assert!(std::env::var_os("CI").is_none(), "no display in CI: run the tests under xvfb-run");
             eprintln!("no display: GTK test skipped");
             return;
         }

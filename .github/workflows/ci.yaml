@@ -75,13 +75,15 @@ jobs:
           sudo apt install -y \
             libgtk-4-dev libglib2.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev libpango1.0-dev \
             libsqlite3-dev libssl-dev pkg-config \
-            clang libclang-dev libgl-dev libegl-dev libfontconfig-dev libfreetype-dev
+            clang libclang-dev libgl-dev libegl-dev libfontconfig-dev libfreetype-dev \
+            xvfb
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: gosub-beacon
+      # Under Xvfb so the GTK widget tests run; without a display they fail when CI is set.
       - name: Run tests
         working-directory: gosub-beacon
-        run: cargo test --verbose --all --no-fail-fast --all-targets
+        run: xvfb-run -a cargo test --verbose --all --no-fail-fast --all-targets
       # gemini is off by default; keep the code behind it compiling and tested.
       - name: Run beacon-core tests with gemini
         working-directory: gosub-beacon
