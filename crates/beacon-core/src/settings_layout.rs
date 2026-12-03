@@ -12,6 +12,8 @@ use crate::settings::SettingRow;
 /// A group as written down: a title and its rows, each row a list of keys or patterns.
 pub struct GroupSpec {
     pub title: &'static str,
+    /// Whether the group is in the simple view: settings a person browsing would change.
+    pub simple: bool,
     pub rows: &'static [&'static [&'static str]],
 }
 
@@ -20,6 +22,7 @@ pub struct GroupSpec {
 pub const LAYOUT: &[GroupSpec] = &[
     GroupSpec {
         title: "General",
+        simple: true,
         rows: &[
             &["useragent.general.homepage", "useragent.general.default_page"],
             &["useragent.general.beacon_pages"],
@@ -32,6 +35,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "User agent > Fonts",
+        simple: true,
         rows: &[
             &[
                 "useragent.fonts.default_size",
@@ -44,6 +48,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "User agent > Zoom",
+        simple: true,
         rows: &[
             &["useragent.zoom.default", "useragent.zoom.min", "useragent.zoom.max"],
             &["useragent.viewport.mobile"],
@@ -51,6 +56,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "User agent > Scrolling",
+        simple: true,
         rows: &[
             &["useragent.scroll.smooth.enabled", "useragent.scroll.wheel.multiplier"],
             &["useragent.scroll.kinetic.*"],
@@ -59,10 +65,12 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "User agent > Content",
+        simple: true,
         rows: &[&["useragent.content.*"], &["useragent.colorpicker.details"]],
     },
     GroupSpec {
         title: "User agent > Privacy",
+        simple: true,
         rows: &[
             &["useragent.privacy.do_not_track", "useragent.privacy.third_party_cookies"],
             &["useragent.privacy.accept_languages"],
@@ -71,6 +79,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Network",
+        simple: false,
         rows: &[
             &["net.user_agent"],
             &["net.file.enabled", "net.gopher.enabled", "net.finger.enabled", "net.gemini.enabled"],
@@ -81,6 +90,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Network > Limits",
+        simple: false,
         rows: &[
             &["net.document.max_bytes", "net.http.max_body_bytes"],
             &["net.download.max_spool_bytes", "net.download.max_total_spool_bytes"],
@@ -89,6 +99,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Network > Timeouts",
+        simple: false,
         rows: &[&[
             "net.timeout.connect_secs",
             "net.timeout.request_secs",
@@ -98,6 +109,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Network > HTTP",
+        simple: false,
         rows: &[
             &["net.http.global_slots", "net.http.per_origin_h1", "net.http.per_origin_h2"],
             &["net.http.http2_enabled", "net.http.http3_enabled", "net.http.max_redirects"],
@@ -105,14 +117,17 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Network > Cookies",
+        simple: false,
         rows: &[&["net.cookies.persist", "net.cookies.partitioning", "net.cookies.third_party_policy"]],
     },
     GroupSpec {
         title: "Network > Proxy",
+        simple: false,
         rows: &[&["net.proxy.http", "net.proxy.https"], &["net.proxy.socks5", "net.proxy.no_proxy"]],
     },
     GroupSpec {
         title: "DNS",
+        simple: false,
         rows: &[
             &["dns.remote.nameservers"],
             &["dns.remote.doh.enabled", "dns.remote.dot.enabled", "dns.remote.use_hosts_file"],
@@ -124,6 +139,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Rendering",
+        simple: false,
         rows: &[
             &["renderer.prefers_color_scheme", "renderer.prefers_reduced_motion"],
             &["renderer.target_fps", "renderer.tab.default_fps", "renderer.device_pixel_ratio"],
@@ -133,14 +149,17 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Rendering > GPU",
+        simple: false,
         rows: &[&["renderer.gpu.msaa_samples", "renderer.gpu.*"]],
     },
     GroupSpec {
         title: "Rendering > Fonts",
+        simple: false,
         rows: &[&["renderer.font.*"]],
     },
     GroupSpec {
         title: "Scripting",
+        simple: false,
         rows: &[
             &["scripting.javascript_enabled", "scripting.lua_enabled", "scripting.wasm_enabled"],
             &[
@@ -152,6 +171,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Security",
+        simple: false,
         rows: &[
             &["security.sandbox_mode", "security.process_isolation"],
             &[
@@ -164,6 +184,7 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Engine",
+        simple: false,
         rows: &[
             &["engine.max_zones", "engine.zone.max_tabs"],
             &["engine.worker_threads", "engine.io_concurrency", "engine.script_concurrency"],
@@ -172,10 +193,12 @@ pub const LAYOUT: &[GroupSpec] = &[
     },
     GroupSpec {
         title: "Engine > Storage",
+        simple: false,
         rows: &[&["engine.storage.*"]],
     },
     GroupSpec {
         title: "Telemetry",
+        simple: false,
         rows: &[&["telemetry.log_level", "telemetry.*"]],
     },
 ];
@@ -184,6 +207,7 @@ pub const LAYOUT: &[GroupSpec] = &[
 #[derive(Clone, Debug)]
 pub struct Group {
     pub title: String,
+    pub simple: bool,
     pub rows: Vec<Vec<SettingRow>>,
 }
 
@@ -217,6 +241,7 @@ fn arrange_by(layout: &[GroupSpec], mut settings: Vec<SettingRow>) -> Vec<Group>
         if !rows.is_empty() {
             groups.push(Group {
                 title: spec.title.to_string(),
+                simple: spec.simple,
                 rows,
             });
         }
@@ -228,6 +253,7 @@ fn arrange_by(layout: &[GroupSpec], mut settings: Vec<SettingRow>) -> Vec<Group>
             Some(group) => group.rows.push(vec![setting]),
             None => groups.push(Group {
                 title,
+                simple: false,
                 rows: vec![vec![setting]],
             }),
         }
@@ -307,6 +333,7 @@ mod tests {
     fn listed_keys_and_patterns_fill_their_rows_in_order() {
         const LAYOUT: &[GroupSpec] = &[GroupSpec {
             title: "Fonts",
+            simple: false,
             rows: &[&["f.size", "f.scale"], &["f.family.standard", "f.family.*"]],
         }];
         let groups = arrange_by(
@@ -329,6 +356,7 @@ mod tests {
     fn a_pattern_places_its_keys_in_key_order_whatever_the_input_order() {
         const LAYOUT: &[GroupSpec] = &[GroupSpec {
             title: "Fonts",
+            simple: false,
             rows: &[&["f.family.*"]],
         }];
         let mut settings = rows(&["f.family.mono", "f.family.sans", "f.family.serif"]);
@@ -351,10 +379,12 @@ mod tests {
         const LAYOUT: &[GroupSpec] = &[
             GroupSpec {
                 title: "A",
+                simple: false,
                 rows: &[&["n.special"]],
             },
             GroupSpec {
                 title: "B",
+                simple: false,
                 rows: &[&["n.*"]],
             },
         ];
@@ -372,6 +402,7 @@ mod tests {
     fn unlisted_keys_go_to_a_group_of_their_section() {
         const LAYOUT: &[GroupSpec] = &[GroupSpec {
             title: "Net",
+            simple: false,
             rows: &[&["net.a"]],
         }];
         let groups = arrange_by(
@@ -396,10 +427,12 @@ mod tests {
         const LAYOUT: &[GroupSpec] = &[
             GroupSpec {
                 title: "A",
+                simple: false,
                 rows: &[&["a.x", "a.y"], &["a.z"]],
             },
             GroupSpec {
                 title: "B",
+                simple: false,
                 rows: &[&["b.*"]],
             },
         ];
