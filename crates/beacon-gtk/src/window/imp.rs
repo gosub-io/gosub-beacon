@@ -94,6 +94,8 @@ pub struct BrowserWindow {
     #[template_child]
     pub tab_row: TemplateChild<gtk4::Box>,
     #[template_child]
+    pub new_tab_button: TemplateChild<Button>,
+    #[template_child]
     pub nav_toolbar: TemplateChild<gtk4::Box>,
     #[template_child]
     pub content_stack: TemplateChild<Stack>,
@@ -316,6 +318,7 @@ impl Default for BrowserWindow {
             tab_scroller: TemplateChild::default(),
             tab_row_spare: TemplateChild::default(),
             tab_row: TemplateChild::default(),
+            new_tab_button: TemplateChild::default(),
             nav_toolbar: TemplateChild::default(),
             content_stack: TemplateChild::default(),
             content_paned: TemplateChild::default(),
@@ -5200,7 +5203,34 @@ impl BrowserWindow {
     /// Opens a new tab at the given position, with the given URL and title. If the position is None,
     /// the tab will be added at the end of the tab-bar.
     fn open_tab(&self, position: Option<usize>, url_str: &str, title: Option<&str>) -> Option<TabId> {
+        let open = self.tab_manager.lock().unwrap().tab_count();
+        let full = self
+            .engine
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| beacon_core::engine::tab_limit_reached(e.settings(), open));
+        if full {
+            self.show_tab_limit();
+            return None;
+        }
         self.open_tab_with_history(position, url_str, title, None)
+    }
+
+    /// Say a new tab was refused, in a bubble under the new-tab button.
+    fn show_tab_limit(&self) {
+        let label = gtk4::Label::new(Some("Tab limit reached"));
+        let bubble = Popover::builder()
+            .child(&label)
+            .autohide(false)
+            .position(gtk4::PositionType::Bottom)
+            .build();
+        bubble.set_parent(&*self.new_tab_button);
+        bubble.connect_closed(|bubble| {
+            let bubble = bubble.clone();
+            glib::idle_add_local_once(move || bubble.unparent());
+        });
+        bubble.popup();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || bubble.popdown());
     }
 
     /// [`open_tab`](Self::open_tab), with a saved history for the engine tab to take instead
@@ -5229,6 +5259,9 @@ impl BrowserWindow {
             match eng.create_tab(runtime(), Some(&title), viewport) {
                 Ok(h) => (GosubTab::new(url.clone(), &title), h),
                 Err(e) => {
+                    if matches!(e.downcast_ref(), Some(gosub_engine::EngineError::TabLimitExceeded)) {
+                        self.show_tab_limit();
+                    }
                     self.log(format!("Failed to create engine tab: {e}").as_str());
                     return None;
                 }

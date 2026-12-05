@@ -488,7 +488,7 @@ impl<C: BeaconConfig> BrowserEngine<C> {
             builder = builder.viewport(gosub_render_pipeline::render::Viewport::new(0, 0, w, h));
         }
 
-        let tab = rt.block_on(builder.create()).map_err(|e| anyhow::anyhow!("create_tab: {e:?}"))?;
+        let tab = rt.block_on(builder.create())?;
         Ok(tab)
     }
 
@@ -528,6 +528,11 @@ fn zone_jar<C: BeaconConfig>(
 /// A new tab's title: `title`, else `useragent.tab.default_title`.
 pub fn tab_title(settings: &gosub_engine::Config, title: Option<&str>) -> String {
     title.map_or_else(|| settings.get_string("useragent.tab.default_title"), str::to_string)
+}
+
+/// Whether a window with `open` tabs is at `useragent.tab.max_opened` (-1 is unlimited).
+pub fn tab_limit_reached(settings: &gosub_engine::Config, open: usize) -> bool {
+    usize::try_from(settings.get_sint("useragent.tab.max_opened")).is_ok_and(|max| open >= max)
 }
 
 /// Beacon's own versions of the engine's home, help and not-found pages, or the engine's.
@@ -657,6 +662,23 @@ mod tests {
 
         assert_eq!(tab_title(&settings, None), "Blank");
         assert_eq!(tab_title(&settings, Some("Image")), "Image", "a given title wins");
+    }
+
+    #[test]
+    fn max_opened_caps_the_tabs_of_a_window() {
+        let settings = gosub_engine::Config::new(vec![gosub_engine::SettingInfo::new(
+            "useragent.tab.max_opened",
+            "",
+            gosub_engine::Setting::SInt(-1),
+        )]);
+        assert!(!tab_limit_reached(&settings, 500), "-1 is unlimited");
+
+        settings
+            .set_transient("useragent.tab.max_opened", gosub_engine::Setting::SInt(3))
+            .unwrap();
+        assert!(!tab_limit_reached(&settings, 2));
+        assert!(tab_limit_reached(&settings, 3));
+        assert!(tab_limit_reached(&settings, 4));
     }
 
     fn settings_with_ua_schema() -> gosub_engine::Config {
