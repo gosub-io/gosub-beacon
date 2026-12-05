@@ -505,7 +505,11 @@ impl BrowserWindow {
         let sender = self.get_sender();
         runtime().spawn(async move {
             let _ = sender
-                .send(Message::OpenTabRight(tab_id, format!("view-source:{url}"), "View source".into()))
+                .send(Message::OpenTabRight(
+                    tab_id,
+                    format!("view-source:{url}"),
+                    Some("View source".into()),
+                ))
                 .await;
         });
     }
@@ -2928,7 +2932,7 @@ impl BrowserWindow {
         let Some(closed) = self.beacon.borrow_mut().closed_mut().pop() else {
             return;
         };
-        if let Some(tab_id) = self.open_tab(closed.position, &closed.url, "New Tab") {
+        if let Some(tab_id) = self.open_tab(closed.position, &closed.url, None) {
             self.activate_tab(tab_id);
         }
     }
@@ -4246,7 +4250,7 @@ impl BrowserWindow {
                 eng.close_tab(runtime(), crashed.tab_id);
             }
             let viewport = self.viewport_for_new_tab();
-            match eng.create_tab(runtime(), "New Tab", viewport) {
+            match eng.create_tab(runtime(), None, viewport) {
                 Ok(h) => h,
                 Err(e) => {
                     self.log(&format!("Failed to recreate engine tab: {e}"));
@@ -5056,21 +5060,21 @@ impl BrowserWindow {
                 self.save_session();
             }
             Message::OpenTab(url, title) => {
-                self.open_tab(None, &url, &title);
+                self.open_tab(None, &url, title.as_deref());
             }
             Message::OpenSessionTab(tab) => {
-                self.open_tab_with_history(None, &tab.url, "New Tab", tab.history);
+                self.open_tab_with_history(None, &tab.url, None, tab.history);
             }
             Message::OpenTabForeground(url, title) => {
                 // The explicit new-tab gesture switches to what it just made. `open_tab` alone
                 // does not activate, which is why Ctrl+T used to leave you on the old tab.
-                if let Some(tab_id) = self.open_tab(None, &url, &title) {
+                if let Some(tab_id) = self.open_tab(None, &url, title.as_deref()) {
                     self.activate_tab(tab_id);
                 }
             }
             Message::OpenTabRight(target_tab_id, url, title) => {
                 if let Some(pos) = self.get_page_num_for_tab(target_tab_id) {
-                    self.open_tab(Some(pos as usize + 1), &url, &title);
+                    self.open_tab(Some(pos as usize + 1), &url, title.as_deref());
                 }
             }
 
@@ -5091,7 +5095,7 @@ impl BrowserWindow {
                 let (Some((url, title)), Some(pos)) = (origin, self.get_page_num_for_tab(tab_id)) else {
                     return;
                 };
-                if let Some(new_tab_id) = self.open_tab(Some(pos as usize + 1), &url, &title) {
+                if let Some(new_tab_id) = self.open_tab(Some(pos as usize + 1), &url, Some(&title)) {
                     self.activate_tab(new_tab_id);
                 }
             }
@@ -5195,7 +5199,7 @@ impl BrowserWindow {
 
     /// Opens a new tab at the given position, with the given URL and title. If the position is None,
     /// the tab will be added at the end of the tab-bar.
-    fn open_tab(&self, position: Option<usize>, url_str: &str, title: &str) -> Option<TabId> {
+    fn open_tab(&self, position: Option<usize>, url_str: &str, title: Option<&str>) -> Option<TabId> {
         self.open_tab_with_history(position, url_str, title, None)
     }
 
@@ -5205,7 +5209,7 @@ impl BrowserWindow {
         &self,
         position: Option<usize>,
         url_str: &str,
-        title: &str,
+        title: Option<&str>,
         history: Option<gosub_engine::tab::History>,
     ) -> Option<TabId> {
         let Ok((render_mode, url)) = GosubAddressParser::parse(url_str) else {
@@ -5213,25 +5217,24 @@ impl BrowserWindow {
             return None;
         };
 
-        let mut tab = GosubTab::new(url.clone(), title);
-        let tab_id = tab.id();
-
         // Create the matching engine-side tab and remember the id mapping.
-        let handle = {
+        let (mut tab, handle) = {
             let mut eng = self.engine.borrow_mut();
             let Some(eng) = eng.as_mut() else {
                 self.log("Engine not ready");
                 return None;
             };
+            let title = beacon_core::engine::tab_title(eng.settings(), title);
             let viewport = self.viewport_for_new_tab();
-            match eng.create_tab(runtime(), title, viewport) {
-                Ok(h) => h,
+            match eng.create_tab(runtime(), Some(&title), viewport) {
+                Ok(h) => (GosubTab::new(url.clone(), &title), h),
                 Err(e) => {
                     self.log(format!("Failed to create engine tab: {e}").as_str());
                     return None;
                 }
             }
         };
+        let tab_id = tab.id();
         self.beacon.borrow_mut().bind_engine_tab(handle.tab_id, tab_id);
         tab.set_tab_handle(handle);
         tab.set_saved_history(history.clone());
@@ -5800,7 +5803,7 @@ impl BrowserWindow {
                         let Some(link) = hit.link_url.clone() else { return true };
                         let sender = self.get_sender();
                         runtime().spawn(async move {
-                            let _ = sender.send(Message::OpenTabRight(tab_id, link, "New Tab".into())).await;
+                            let _ = sender.send(Message::OpenTabRight(tab_id, link, None)).await;
                         });
                     }
                 }

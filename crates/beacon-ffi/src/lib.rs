@@ -652,7 +652,7 @@ impl BeaconBrowser {
         let display = displayed_url(&mode, &url);
 
         let mut tab = GosubTab::new(display.clone(), display.as_str());
-        let Ok(engine_handle) = self.engine.create_tab(runtime(), display.as_str(), Some((1024, 768))) else {
+        let Ok(engine_handle) = self.engine.create_tab(runtime(), Some(display.as_str()), Some((1024, 768))) else {
             return 0;
         };
         tab.set_tab_handle(engine_handle.clone());
