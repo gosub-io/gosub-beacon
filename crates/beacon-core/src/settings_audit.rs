@@ -89,14 +89,16 @@ const UNWIRED: &[&str] = &[
     "useragent.colorpicker.details",
 ];
 
-/// Files that name every key without acting on one.
+/// Files that name every key without acting on one. Matched on the path's tail, not the file
+/// name: `beacon-ffi/src/settings.rs` is a reader.
 const SCHEMA_FILES: &[&str] = &[
-    "settings.rs",
-    "settings_layout.rs",
-    "settings_audit.rs",
-    "config_page.rs",
-    "internal_pages.rs",
-    "settings_store.rs",
+    "beacon-core/src/settings.rs",
+    "beacon-core/src/settings_layout.rs",
+    "beacon-core/src/settings_audit.rs",
+    "beacon-gtk/src/window/config_page.rs",
+    "beacon-egui/src/config_page.rs",
+    "gosub_engine/src/engine/internal_pages.rs",
+    "gosub_engine/src/engine/settings_store.rs",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -108,7 +110,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if !matches!(name.to_str(), Some("target" | "tests" | "benches" | "examples" | "gosub_config")) {
                 rust_files(&path, out);
             }
-        } else if path.extension().is_some_and(|e| e == "rs") && !SCHEMA_FILES.iter().any(|f| name == *f) {
+        } else if path.extension().is_some_and(|e| e == "rs") && !SCHEMA_FILES.iter().any(|f| path.ends_with(f)) {
             out.push(path);
         }
     }
@@ -125,6 +127,15 @@ fn code(path: &Path) -> String {
         text.truncate(end - "#[cfg(test)]".len());
     }
     text
+}
+
+#[test]
+fn only_the_schema_files_are_skipped() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    rust_files(&crates, &mut files);
+    assert!(files.iter().any(|f| f.ends_with("beacon-ffi/src/settings.rs")));
+    assert!(!files.iter().any(|f| f.ends_with("beacon-core/src/settings.rs")));
 }
 
 #[test]
