@@ -73,7 +73,7 @@ pub(crate) fn show(window: &super::BrowserWindow, tab_id: TabId, point: Point, h
                 let sender = window.imp().get_sender();
                 let link = link.clone();
                 runtime().spawn(async move {
-                    let _ = sender.send(Message::OpenTabRight(tab_id, link, "New Tab".into())).await;
+                    let _ = sender.send(Message::OpenTabRight(tab_id, link, None)).await;
                 });
             }
         });
@@ -95,7 +95,7 @@ pub(crate) fn show(window: &super::BrowserWindow, tab_id: TabId, point: Point, h
                 let sender = window.imp().get_sender();
                 let image = image.clone();
                 runtime().spawn(async move {
-                    let _ = sender.send(Message::OpenTabRight(tab_id, image, "Image".into())).await;
+                    let _ = sender.send(Message::OpenTabRight(tab_id, image, Some("Image".into()))).await;
                 });
             }
         });

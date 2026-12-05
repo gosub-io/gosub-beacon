@@ -126,7 +126,7 @@ impl BrowserWindow {
                         window_clone
                             .imp()
                             .get_sender()
-                            .send(Message::OpenTab(url.to_string(), "New Tab".to_string()))
+                            .send(Message::OpenTab(url.to_string(), None))
                             .await
                             .unwrap();
                     }
@@ -134,12 +134,7 @@ impl BrowserWindow {
                     // What another launch handed over meanwhile, after the startup tabs.
                     // From here on `open_urls` opens them directly.
                     for url in window_clone.imp().startup_urls.take().unwrap_or_default() {
-                        window_clone
-                            .imp()
-                            .get_sender()
-                            .send(Message::OpenTab(url, "New Tab".to_string()))
-                            .await
-                            .unwrap();
+                        window_clone.imp().get_sender().send(Message::OpenTab(url, None)).await.unwrap();
                     }
 
                     // Refresh tabs on startup
@@ -186,7 +181,7 @@ impl BrowserWindow {
         let sender = self.imp().get_sender();
         spawn_future_local(async move {
             for url in urls {
-                if sender.send(Message::OpenTab(url, "New Tab".to_string())).await.is_err() {
+                if sender.send(Message::OpenTab(url, None)).await.is_err() {
                     return;
                 }
             }
@@ -230,10 +225,7 @@ impl BrowserWindow {
                     #[strong]
                     sender,
                     async move {
-                        sender
-                            .send(Message::OpenTabForeground("gosub://home".into(), "New Tab".into()))
-                            .await
-                            .unwrap();
+                        sender.send(Message::OpenTabForeground("gosub://home".into(), None)).await.unwrap();
                     }
                 ));
             }
@@ -517,7 +509,7 @@ impl BrowserWindow {
                     let _ = window
                         .imp()
                         .get_sender()
-                        .send_blocking(Message::OpenTabForeground(url.into(), title.into()));
+                        .send_blocking(Message::OpenTabForeground(url.into(), Some(title.into())));
                 }
             });
             app.add_action(&action);

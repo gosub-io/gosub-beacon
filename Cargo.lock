@@ -3201,6 +3201,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "url",
 ]
 
 [[package]]
@@ -3350,7 +3351,9 @@ dependencies = [
  "rstar",
  "serde_json",
  "sha2 0.11.0",
+ "simplecss",
  "stacker",
+ "svgtypes",
  "taffy",
  "unicode-segmentation",
  "url",

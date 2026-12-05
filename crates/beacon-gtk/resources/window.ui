@@ -56,7 +56,7 @@
                              no way to open a tab with the pointer. Outside, it follows the last
                              chip and stops at the end of the row. -->
                         <child>
-                            <object class="GtkButton">
+                            <object class="GtkButton" id="new_tab_button">
                                 <property name="has-frame">false</property>
                                 <property name="tooltip-text">New tab</property>
                                 <property name="action-name">app.open-new-tab</property>

@@ -28,6 +28,8 @@ pub mod platform;
 pub mod processes;
 pub mod session;
 pub mod settings;
+#[cfg(test)]
+mod settings_audit;
 pub mod settings_layout;
 pub mod source_page;
 pub mod startup;

@@ -389,7 +389,7 @@ impl BeaconBrowser {
             .viewports
             .get(&tab_id)
             .map(|v| (v.logical_width.max(1), v.logical_height.max(1)));
-        let handle = match self.engine.create_tab(crate::runtime(), "New Tab", viewport) {
+        let handle = match self.engine.create_tab(crate::runtime(), None, viewport) {
             Ok(handle) => handle,
             Err(e) => {
                 log::warn!("could not restart the tab's engine worker: {e}");
