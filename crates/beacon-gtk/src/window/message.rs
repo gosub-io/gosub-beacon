@@ -22,6 +22,8 @@ pub enum Message {
 
     /// Refresh tabs
     RefreshTabs(),
+    /// Rebuild every chip, after a setting they are drawn from changed.
+    RebuildChips,
 
     /// Apply session flags after the restored tabs opened: which insertion-order
     /// indices are pinned, and which one becomes active.
@@ -49,6 +51,7 @@ impl Debug for Message {
             Message::DuplicateTab(tab_id) => write!(f, "DuplicateTab({:?})", tab_id),
             Message::LoadUrl(tab_id, url) => write!(f, "LoadUrl({:?}, {})", tab_id, url),
             Message::RefreshTabs() => write!(f, "RefreshTabs()"),
+            Message::RebuildChips => write!(f, "RebuildChips"),
             Message::RestoreSession { pinned, active } => {
                 write!(f, "RestoreSession(pinned: {:?}, active: {:?})", pinned, active)
             }

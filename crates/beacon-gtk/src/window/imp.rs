@@ -5042,6 +5042,14 @@ impl BrowserWindow {
             Message::RefreshTabs() => {
                 self.refresh_tabs();
             }
+            Message::RebuildChips => {
+                for chip in self.chips() {
+                    let tab = chip.get_tab_id().and_then(|id| self.tab_manager.lock().unwrap().get_tab(id));
+                    if let Some(tab) = tab {
+                        self.populate_chip(&chip, &tab);
+                    }
+                }
+            }
             Message::RestoreSession { pinned, active } => {
                 // Snapshot insertion order before pinning: pin_tab reorders, but the
                 // saved indices refer to the order the tabs were opened in.
@@ -5710,6 +5718,11 @@ impl BrowserWindow {
         let redraw_rx = engine.take_redraw_rx();
         let event_rx = engine.take_event_rx();
         let resource_rx = engine.take_resource_rx();
+        // Chips read this when built; the subscription goes with the engine.
+        let sender = self.get_sender();
+        engine.settings().subscribe("useragent.tab.close_button", move |_, _| {
+            let _ = sender.try_send(Message::RebuildChips);
+        });
         *self.engine.borrow_mut() = Some(engine);
 
         // Repaint all render areas whenever a new frame is composited.
