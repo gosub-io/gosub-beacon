@@ -170,7 +170,8 @@ bool beacon_is_private(BeaconBrowser *browser);
  * "/etc/hosts". */
 BeaconTabId beacon_open_tab(BeaconBrowser *browser, const char *url);
 /* Open a tab immediately after `after` rather than at the end of the strip -- what "New Tab
- * to the Right" and "Duplicate Tab" mean. Falls back to the end when `after` is not a tab. */
+ * to the Right" and "Duplicate Tab" mean. Falls back to the end when `after` is not a tab.
+ * Returns 0 like beacon_open_tab, at useragent.tab.max_opened too. */
 BeaconTabId beacon_open_tab_after(BeaconBrowser *browser, const char *url, BeaconTabId after);
 /* Refuses to close the last tab, as the GTK shell does. */
 void beacon_close_tab(BeaconBrowser *browser, BeaconTabId tab);

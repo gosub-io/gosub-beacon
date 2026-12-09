@@ -995,7 +995,8 @@ pub unsafe extern "C" fn beacon_open_tab(browser: *mut BeaconBrowser, url: *cons
 ///
 /// What "New Tab to the Right" and "Duplicate Tab" mean: a tab opened from another one
 /// belongs beside it, not behind every tab opened since. Falls back to the end of the strip
-/// when `after` is not a tab this browser has.
+/// when `after` is not a tab this browser has. 0 on failure or at `useragent.tab.max_opened`,
+/// as [`beacon_open_tab`].
 ///
 /// # Safety
 /// `url` must be a NUL-terminated string.
