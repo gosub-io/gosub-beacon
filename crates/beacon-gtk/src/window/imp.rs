@@ -2689,15 +2689,13 @@ impl BrowserWindow {
             // and the reset is the interesting part: `Connect` encloses `DNS` rather than
             // following it, so both are drawn from the same origin.
             let mut phases: Vec<(&str, u64, f64)> = Vec::new();
-            match (request.dns_us, request.connect_us) {
-                (None, None) => rows.push(DetailRow::Note(
-                    "Connection reused: nothing was resolved or dialled for this request.".into(),
-                )),
-                (dns, connect) => {
-                    if let Some(us) = dns {
+            match request.connection_use().note() {
+                Some(note) => rows.push(DetailRow::Note(note.into())),
+                None => {
+                    if let Some(us) = request.dns_us {
                         phases.push(("DNS", us, 0.0));
                     }
-                    if let Some(us) = connect {
+                    if let Some(us) = request.connect_us {
                         phases.push(("Connect", us, 0.0));
                     }
                 }

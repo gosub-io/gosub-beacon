@@ -223,6 +223,41 @@ impl Phase {
     }
 }
 
+/// What a request did for a connection, judged for the request as a whole rather than per
+/// hop: the DNS and connect timings it is read from are per request.
+///
+/// No DNS or connect timing only means a pooled connection when something went out over
+/// http(s). A cache hit or a `file:` load made no connection at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionUse {
+    /// A hop resolved a name or dialled a connection.
+    Opened,
+    /// A hop was sent and answered, and nothing was resolved or dialled: a pooled connection.
+    Reused,
+    /// Nothing was sent: the HTTP cache answered.
+    Cached,
+    /// A scheme served without the network: `file:`, `data:`, `blob:`, `about:`, `gosub:`.
+    Local,
+    /// Nothing says what it did: it failed or was stopped before a response, it shared
+    /// another request's fetch, or its scheme (`gemini:`, `gopher:`) connects without
+    /// reporting it.
+    Unreported,
+}
+
+impl ConnectionUse {
+    /// What to tell a developer about the missing setup timing. `None` for
+    /// [`ConnectionUse::Opened`], whose timing shows the setup itself.
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            ConnectionUse::Opened => None,
+            ConnectionUse::Reused => Some("Connection reused: nothing was resolved or dialled for this request."),
+            ConnectionUse::Cached => Some("Served from the cache, no connection made."),
+            ConnectionUse::Local => Some("Not a network request, no connection made."),
+            ConnectionUse::Unreported => Some("No connection reported for this request."),
+        }
+    }
+}
+
 /// One request the engine made, folded together from the events it emitted about it.
 ///
 /// The engine reports a request's life as half a dozen separate events -- queued, started,
@@ -448,6 +483,40 @@ impl NetRequest {
             .filter(|(url, _)| *url == self.url)
             .map(|(_, outcome)| *outcome)
             .find(|outcome| matches!(outcome, CacheOutcome::Hit | CacheOutcome::Validated))
+    }
+
+    /// What this request did for a connection, from what was reported.
+    ///
+    /// A request line is reported only for a hop handed to the HTTP client, never for a cache
+    /// hit or a local scheme, so `method` is what says something went out. A request that
+    /// was sent and then failed before any response is not called reused: a name that did
+    /// not resolve reports no timing either.
+    pub fn connection_use(&self) -> ConnectionUse {
+        use gosub_engine::events::CacheOutcome;
+        if self.dns_us.is_some() || self.connect_us.is_some() {
+            return ConnectionUse::Opened;
+        }
+        if self.method.is_some() {
+            let answered = self.headers_ms.is_some() || self.state == RequestState::Finished;
+            return if answered {
+                ConnectionUse::Reused
+            } else {
+                ConnectionUse::Unreported
+            };
+        }
+        if self
+            .cache
+            .iter()
+            .any(|(_, outcome)| matches!(outcome, CacheOutcome::Hit | CacheOutcome::Stale))
+        {
+            return ConnectionUse::Cached;
+        }
+        // An allow-list: gemini, gopher and finger dial a connection of their own and
+        // report no timing for it.
+        match url::Url::parse(&self.url) {
+            Ok(url) if matches!(url.scheme(), "file" | "data" | "blob" | "about" | "gosub") => ConnectionUse::Local,
+            _ => ConnectionUse::Unreported,
+        }
     }
 
     /// Why the TLS handshake failed, when it did.
@@ -1773,5 +1842,356 @@ mod tests {
             record_resource(None, &follow!(start, CorsPreflight { url: url.into() }));
         }
         assert_eq!(row_for(&start).preflights.len(), DETAIL_CAP);
+    }
+
+    /// The events a hop sends when it goes out over the network and is answered: the request
+    /// line and the response headers. No DNS or connect timing, as on a pooled connection.
+    fn sent_and_answered(start: &ResourceEvent, url: &str) {
+        record_resource(
+            None,
+            &follow!(
+                start,
+                RequestSent {
+                    url: url.into(),
+                    method: "GET".into(),
+                    headers: Vec::new()
+                }
+            ),
+        );
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Headers {
+                    url: url.into(),
+                    status: 200,
+                    content_length: None,
+                    content_type: None,
+                    headers: Vec::new()
+                }
+            ),
+        );
+    }
+
+    fn cache(start: &ResourceEvent, url: &str, outcome: gosub_engine::events::CacheOutcome) {
+        record_resource(None, &follow!(start, Cache { url: url.into(), outcome }));
+    }
+
+    fn redirected(start: &ResourceEvent, from: &str, to: &str) {
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Redirected {
+                    from: from.into(),
+                    to: to.into(),
+                    status: 301
+                }
+            ),
+        );
+    }
+
+    /// The row once the request finished, with a nonzero total as a real one has.
+    fn finished(start: &ResourceEvent, url: &str) -> NetRequest {
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Finished {
+                    url: url::Url::parse(url).unwrap(),
+                    received_bytes: 10,
+                    elapsed: Some(std::time::Duration::from_micros(800))
+                }
+            ),
+        );
+        row_for(start)
+    }
+
+    #[test]
+    fn a_request_sent_without_setup_timing_reused_a_connection() {
+        let url = "https://pool.test/second.css";
+        let start = started(url);
+        sent_and_answered(&start, url);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Reused);
+        assert!(row.connection_use().note().unwrap().starts_with("Connection reused"));
+    }
+
+    #[test]
+    fn a_request_that_dialled_opened_a_connection() {
+        let url = "https://fresh.test/";
+        let start = started(url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                DnsResolved {
+                    host: "fresh.test".into(),
+                    elapsed_us: 900
+                }
+            ),
+        );
+        record_resource(None, &follow!(start, Connected { elapsed_us: 4_000 }));
+        sent_and_answered(&start, url);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Opened);
+        assert_eq!(row.connection_use().note(), None);
+    }
+
+    #[test]
+    fn a_cache_hit_made_no_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let url = "https://cache.test/hit.js";
+        let start = started(url);
+        cache(&start, url, CacheOutcome::Hit);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Cached);
+        assert_eq!(row.connection_use().note(), Some("Served from the cache, no connection made."));
+    }
+
+    /// Served stale while the revalidation runs in the background: this request sent nothing.
+    #[test]
+    fn a_stale_cache_hit_made_no_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let url = "https://cache.test/stale.js";
+        let start = started(url);
+        cache(&start, url, CacheOutcome::Stale);
+        assert_eq!(finished(&start, url).connection_use(), ConnectionUse::Cached);
+    }
+
+    /// A `304` is a conditional request that went out, so the connection it used is real.
+    #[test]
+    fn a_revalidated_response_went_out_over_the_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let url = "https://cache.test/checked.js";
+        let start = started(url);
+        sent_and_answered(&start, url);
+        cache(&start, url, CacheOutcome::Validated);
+        assert_eq!(finished(&start, url).connection_use(), ConnectionUse::Reused);
+    }
+
+    #[test]
+    fn a_file_load_made_no_connection() {
+        let url = "file:///tmp/page.html";
+        let start = started(url);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Local);
+        assert_eq!(row.connection_use().note(), Some("Not a network request, no connection made."));
+    }
+
+    #[test]
+    fn a_data_url_made_no_connection() {
+        let url = "data:text/plain,hello";
+        let start = started(url);
+        assert_eq!(finished(&start, url).connection_use(), ConnectionUse::Local);
+    }
+
+    /// These dial a connection and report no timing for it, so nothing is claimed.
+    #[test]
+    fn a_gemini_load_is_not_called_local() {
+        let url = "gemini://capsule.test/";
+        let start = started(url);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Unreported);
+        assert_eq!(row.connection_use().note(), Some("No connection reported for this request."));
+    }
+
+    #[test]
+    fn an_internal_page_made_no_connection() {
+        let url = "gosub://config";
+        let start = started(url);
+        assert_eq!(finished(&start, url).connection_use(), ConnectionUse::Local);
+    }
+
+    /// A request that joined another's fetch gets only its start and its end. It did not
+    /// fail, so the note must not say it did.
+    #[test]
+    fn a_finished_request_with_nothing_reported_claims_nothing() {
+        let url = "https://shared.test/app.js";
+        let start = started(url);
+        let row = finished(&start, url);
+        assert_eq!(row.connection_use(), ConnectionUse::Unreported);
+        assert_eq!(row.connection_use().note(), Some("No connection reported for this request."));
+    }
+
+    /// A name that does not resolve reports no DNS timing either, so a request that failed
+    /// before any response cannot be called reused.
+    #[test]
+    fn a_request_that_failed_before_a_response_is_not_called_reused() {
+        use gosub_engine::events::LoadError;
+        let url = "https://nowhere.test/";
+        let start = started(url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                RequestSent {
+                    url: url.into(),
+                    method: "GET".into(),
+                    headers: Vec::new()
+                }
+            ),
+        );
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Failed {
+                    url: url.into(),
+                    error: LoadError::Connect {
+                        message: "dns error: no such host".into()
+                    }
+                }
+            ),
+        );
+        let row = row_for(&start);
+        assert_eq!(row.connection_use(), ConnectionUse::Unreported);
+        assert!(row.connection_use().note().unwrap().starts_with("No connection reported"));
+    }
+
+    /// `CancelReason` is not re-exported from `gosub_engine::events`, so the cancel is applied to the row the events built.
+    #[test]
+    fn a_request_cancelled_before_a_response_is_not_called_reused() {
+        let url = "https://slow.test/";
+        let start = started(url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                RequestSent {
+                    url: url.into(),
+                    method: "GET".into(),
+                    headers: Vec::new()
+                }
+            ),
+        );
+        let mut row = row_for(&start);
+        row.state = RequestState::Cancelled;
+        assert_eq!(row.connection_use(), ConnectionUse::Unreported);
+    }
+
+    /// The response started arriving over the pooled connection before it broke.
+    #[test]
+    fn a_request_that_failed_after_its_headers_still_reused_a_connection() {
+        use gosub_engine::events::LoadError;
+        let url = "https://pool.test/broken.js";
+        let start = started(url);
+        sent_and_answered(&start, url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Failed {
+                    url: url.into(),
+                    error: LoadError::Connect {
+                        message: "connection reset".into()
+                    }
+                }
+            ),
+        );
+        assert_eq!(row_for(&start).connection_use(), ConnectionUse::Reused);
+    }
+
+    /// Stopped by policy before it was sent: an http(s) URL, and still no connection.
+    #[test]
+    fn a_blocked_request_is_not_called_reused() {
+        use gosub_engine::events::LoadError;
+        let url = "http://mixed.test/img.png";
+        let start = started(url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Failed {
+                    url: url.into(),
+                    error: LoadError::Blocked {
+                        reason: gosub_engine::events::BlockReason::MixedContent
+                    }
+                }
+            ),
+        );
+        assert_eq!(row_for(&start).connection_use(), ConnectionUse::Unreported);
+    }
+
+    /// Judged per request: one hop went out over a pooled connection, so the request reused
+    /// one, even though the hop it ends on came from the cache.
+    #[test]
+    fn a_redirect_from_the_network_to_a_cache_hit_reused_a_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let (first, second) = ("https://redir.test/old", "https://redir.test/new");
+        let start = started(first);
+        sent_and_answered(&start, first);
+        redirected(&start, first, second);
+        cache(&start, second, CacheOutcome::Hit);
+        assert_eq!(finished(&start, second).connection_use(), ConnectionUse::Reused);
+    }
+
+    #[test]
+    fn a_redirect_from_a_cache_hit_to_the_network_reused_a_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let (first, second) = ("https://redir.test/cached-301", "https://redir.test/live");
+        let start = started(first);
+        cache(&start, first, CacheOutcome::Hit);
+        redirected(&start, first, second);
+        sent_and_answered(&start, second);
+        assert_eq!(finished(&start, second).connection_use(), ConnectionUse::Reused);
+    }
+
+    #[test]
+    fn a_redirect_answered_from_the_cache_on_every_hop_made_no_connection() {
+        use gosub_engine::events::CacheOutcome;
+        let (first, second) = ("https://redir.test/a", "https://redir.test/b");
+        let start = started(first);
+        cache(&start, first, CacheOutcome::Hit);
+        redirected(&start, first, second);
+        cache(&start, second, CacheOutcome::Hit);
+        assert_eq!(finished(&start, second).connection_use(), ConnectionUse::Cached);
+    }
+
+    /// The failed attempt's request line is dropped with the rest of its wire state, so a
+    /// retry the cache answers does not inherit it.
+    #[test]
+    fn a_retry_answered_from_the_cache_made_no_connection() {
+        use gosub_engine::events::{CacheOutcome, LoadError};
+        let url = "https://flaky.test/app.js";
+        let start = started(url);
+        record_resource(
+            None,
+            &follow!(
+                start,
+                RequestSent {
+                    url: url.into(),
+                    method: "GET".into(),
+                    headers: Vec::new()
+                }
+            ),
+        );
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Failed {
+                    url: url.into(),
+                    error: LoadError::Connect {
+                        message: "connection reset".into()
+                    }
+                }
+            ),
+        );
+        record_resource(
+            None,
+            &follow!(
+                start,
+                Retrying {
+                    url: url.into(),
+                    attempt: 1,
+                    delay: std::time::Duration::from_millis(10),
+                    reason: "connection reset".into()
+                }
+            ),
+        );
+        record_resource(None, &start);
+        cache(&start, url, CacheOutcome::Hit);
+        assert_eq!(finished(&start, url).connection_use(), ConnectionUse::Cached);
     }
 }
