@@ -2933,6 +2933,9 @@ impl BrowserWindow {
     /// Reopen the most recently closed tab at its old position (Ctrl+Shift+T). At the tab limit
     /// it stays closed, to be reopened later.
     pub(crate) fn reopen_closed_tab(&self) {
+        if !self.has_closed_tabs() {
+            return;
+        }
         if self.tab_limit_reached() {
             self.show_tab_limit();
             return;
