@@ -386,8 +386,14 @@ impl BeaconApp {
         Ok(app)
     }
 
-    /// Open a tab on `url`, creating the engine tab behind it.
+    /// Open a tab on `url`, creating the engine tab behind it. Refused at
+    /// `useragent.tab.max_opened`.
     fn open_tab(&mut self, url: &str) -> Option<TabId> {
+        let open = self.tabs.lock().unwrap().tab_count();
+        if beacon_core::engine::tab_limit_reached(self.engine.as_ref()?.settings(), open) {
+            self.toasts.push("Tab limit reached".to_string());
+            return None;
+        }
         self.open_tab_with_history(url, None)
     }
 
@@ -401,7 +407,7 @@ impl BeaconApp {
         let url = if dive { url::Url::parse("gosub://blank").ok()? } else { url };
 
         let mut tab = GosubTab::new(url.clone(), url.as_str());
-        let handle = match self.engine.as_mut()?.create_tab(self.rt, url.as_str(), Some((1024, 768))) {
+        let handle = match self.engine.as_mut()?.create_tab(self.rt, Some(url.as_str()), Some((1024, 768))) {
             Ok(handle) => handle,
             Err(e) => {
                 self.toasts.push(format!("could not create engine tab: {e}"));
@@ -2320,7 +2326,7 @@ impl BeaconApp {
             self.beacon.unbind_engine_tab(crashed.tab_id);
             engine.close_tab(self.rt, crashed.tab_id);
         }
-        let handle = match engine.create_tab(self.rt, &url, Some((1024, 768))) {
+        let handle = match engine.create_tab(self.rt, Some(&url), Some((1024, 768))) {
             Ok(handle) => handle,
             Err(e) => {
                 self.toasts.push(format!("could not restart the tab: {e}"));

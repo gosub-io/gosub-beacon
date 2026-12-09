@@ -165,11 +165,13 @@ bool beacon_is_private(BeaconBrowser *browser);
 
 /* ── tabs ──────────────────────────────────────────────────────────────────── */
 
-/* Open a tab and start loading. Returns 0 if the URL could not be parsed. Accepts what a
- * user would type: "example.com", "gosub://home", "/etc/hosts". */
+/* Open a tab and start loading. Returns 0 if the URL could not be parsed or the window is at
+ * useragent.tab.max_opened. Accepts what a user would type: "example.com", "gosub://home",
+ * "/etc/hosts". */
 BeaconTabId beacon_open_tab(BeaconBrowser *browser, const char *url);
 /* Open a tab immediately after `after` rather than at the end of the strip -- what "New Tab
- * to the Right" and "Duplicate Tab" mean. Falls back to the end when `after` is not a tab. */
+ * to the Right" and "Duplicate Tab" mean. Falls back to the end when `after` is not a tab.
+ * Returns 0 like beacon_open_tab, at useragent.tab.max_opened too. */
 BeaconTabId beacon_open_tab_after(BeaconBrowser *browser, const char *url, BeaconTabId after);
 /* Refuses to close the last tab, as the GTK shell does. */
 void beacon_close_tab(BeaconBrowser *browser, BeaconTabId tab);
@@ -177,7 +179,8 @@ void beacon_close_tab(BeaconBrowser *browser, BeaconTabId tab);
  * tabs are not still painting at 30fps. */
 void beacon_activate_tab(BeaconBrowser *browser, BeaconTabId tab);
 /* Bring back the most recently closed tab, at the position it was closed from. 0 when
- * there is nothing to reopen. */
+ * there is nothing to reopen, or at useragent.tab.max_opened (the tab stays closed then and
+ * can be reopened later). */
 BeaconTabId beacon_reopen_closed_tab(BeaconBrowser *browser);
 
 size_t beacon_tab_count(BeaconBrowser *browser);

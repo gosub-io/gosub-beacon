@@ -635,9 +635,18 @@ impl BeaconBrowser {
 
     /// Open a tab on `address`, optionally at a given strip position, and return its handle.
     /// Shared by `beacon_open_tab` and `beacon_reopen_closed_tab` so a reopened tab is in
-    /// every respect an ordinary one.
+    /// every respect an ordinary one. 0 at `useragent.tab.max_opened`.
     fn open_tab_at(&mut self, address: &str, position: Option<usize>) -> u64 {
+        if self.tab_limit_reached() {
+            return 0;
+        }
         self.open_tab_with_history(address, position, None)
+    }
+
+    /// Whether this browser is at `useragent.tab.max_opened`.
+    fn tab_limit_reached(&self) -> bool {
+        let open = self.tabs.lock().unwrap().tab_count();
+        beacon_core::engine::tab_limit_reached(self.engine.settings(), open)
     }
 
     /// [`open_tab_at`](Self::open_tab_at), with a saved history for the engine tab to take
@@ -652,7 +661,7 @@ impl BeaconBrowser {
         let display = displayed_url(&mode, &url);
 
         let mut tab = GosubTab::new(display.clone(), display.as_str());
-        let Ok(engine_handle) = self.engine.create_tab(runtime(), display.as_str(), Some((1024, 768))) else {
+        let Ok(engine_handle) = self.engine.create_tab(runtime(), Some(display.as_str()), Some((1024, 768))) else {
             return 0;
         };
         tab.set_tab_handle(engine_handle.clone());
@@ -975,7 +984,8 @@ pub unsafe extern "C" fn beacon_string_free(s: *mut c_char) {
 
 // ── tabs ─────────────────────────────────────────────────────────────────────
 
-/// Open a tab on `url` and return its handle, or 0 on failure.
+/// Open a tab on `url` and return its handle, or 0 on failure or at
+/// `useragent.tab.max_opened`.
 ///
 /// # Safety
 /// `url` must be a NUL-terminated string.
@@ -990,7 +1000,8 @@ pub unsafe extern "C" fn beacon_open_tab(browser: *mut BeaconBrowser, url: *cons
 ///
 /// What "New Tab to the Right" and "Duplicate Tab" mean: a tab opened from another one
 /// belongs beside it, not behind every tab opened since. Falls back to the end of the strip
-/// when `after` is not a tab this browser has.
+/// when `after` is not a tab this browser has. 0 on failure or at `useragent.tab.max_opened`,
+/// as [`beacon_open_tab`].
 ///
 /// # Safety
 /// `url` must be a NUL-terminated string.
@@ -1003,13 +1014,17 @@ pub unsafe extern "C" fn beacon_open_tab_after(browser: *mut BeaconBrowser, url:
 }
 
 /// Reopen the most recently closed tab, at the position it was closed from. Returns its
-/// handle, or 0 when nothing has been closed.
+/// handle, or 0 when nothing has been closed or the tab limit is reached; at the limit the tab
+/// stays on the closed list.
 ///
 /// # Safety
 /// `browser` must be a live handle from [`beacon_new`].
 #[no_mangle]
 pub unsafe extern "C" fn beacon_reopen_closed_tab(browser: *mut BeaconBrowser) -> u64 {
     let b = browser!(browser, 0);
+    if b.tab_limit_reached() {
+        return 0;
+    }
     let Some(closed) = b.beacon.closed_mut().pop() else { return 0 };
     b.open_tab_at(&closed.url, closed.position)
 }
