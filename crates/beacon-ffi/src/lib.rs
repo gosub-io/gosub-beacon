@@ -635,8 +635,12 @@ impl BeaconBrowser {
 
     /// Open a tab on `address`, optionally at a given strip position, and return its handle.
     /// Shared by `beacon_open_tab` and `beacon_reopen_closed_tab` so a reopened tab is in
-    /// every respect an ordinary one.
+    /// every respect an ordinary one. 0 at `useragent.tab.max_opened`.
     fn open_tab_at(&mut self, address: &str, position: Option<usize>) -> u64 {
+        let open = self.tabs.lock().unwrap().tab_count();
+        if beacon_core::engine::tab_limit_reached(self.engine.settings(), open) {
+            return 0;
+        }
         self.open_tab_with_history(address, position, None)
     }
 
@@ -975,7 +979,8 @@ pub unsafe extern "C" fn beacon_string_free(s: *mut c_char) {
 
 // ── tabs ─────────────────────────────────────────────────────────────────────
 
-/// Open a tab on `url` and return its handle, or 0 on failure.
+/// Open a tab on `url` and return its handle, or 0 on failure or at
+/// `useragent.tab.max_opened`.
 ///
 /// # Safety
 /// `url` must be a NUL-terminated string.
@@ -1003,7 +1008,8 @@ pub unsafe extern "C" fn beacon_open_tab_after(browser: *mut BeaconBrowser, url:
 }
 
 /// Reopen the most recently closed tab, at the position it was closed from. Returns its
-/// handle, or 0 when nothing has been closed.
+/// handle, or 0 when nothing has been closed or the tab limit is reached; a refused tab stays
+/// on the closed list.
 ///
 /// # Safety
 /// `browser` must be a live handle from [`beacon_new`].
@@ -1011,7 +1017,11 @@ pub unsafe extern "C" fn beacon_open_tab_after(browser: *mut BeaconBrowser, url:
 pub unsafe extern "C" fn beacon_reopen_closed_tab(browser: *mut BeaconBrowser) -> u64 {
     let b = browser!(browser, 0);
     let Some(closed) = b.beacon.closed_mut().pop() else { return 0 };
-    b.open_tab_at(&closed.url, closed.position)
+    let tab = b.open_tab_at(&closed.url, closed.position);
+    if tab == 0 {
+        b.beacon.closed_mut().push(closed.url, closed.position);
+    }
+    tab
 }
 
 /// # Safety

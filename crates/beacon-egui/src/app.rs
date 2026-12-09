@@ -386,8 +386,14 @@ impl BeaconApp {
         Ok(app)
     }
 
-    /// Open a tab on `url`, creating the engine tab behind it.
+    /// Open a tab on `url`, creating the engine tab behind it. Refused at
+    /// `useragent.tab.max_opened`.
     fn open_tab(&mut self, url: &str) -> Option<TabId> {
+        let open = self.tabs.lock().unwrap().tab_count();
+        if beacon_core::engine::tab_limit_reached(self.engine.as_ref()?.settings(), open) {
+            self.toasts.push("Tab limit reached".to_string());
+            return None;
+        }
         self.open_tab_with_history(url, None)
     }
 

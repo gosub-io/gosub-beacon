@@ -299,6 +299,18 @@ int main(void) {
     CHECK(beacon_tab_count(browser) == 2, "closing a tab leaves two (got %zu)", beacon_tab_count(browser));
     CHECK(beacon_tab_title(browser, third) == NULL, "the closed tab's handle no longer resolves");
 
+    /* At useragent.tab.max_opened a new tab is refused, and so is reopening a closed one,
+     * which stays on the closed list for later. */
+    CHECK(beacon_setting_set(browser, "useragent.tab.max_opened", "2"), "the tab limit can be set");
+    CHECK(beacon_open_tab(browser, url_b) == 0, "at the tab limit a new tab is refused");
+    CHECK(beacon_reopen_closed_tab(browser) == 0, "and so is reopening a closed one");
+    CHECK(beacon_tab_count(browser) == 2, "still two tabs (got %zu)", beacon_tab_count(browser));
+    CHECK(beacon_setting_set(browser, "useragent.tab.max_opened", "-1"), "the tab limit can be lifted");
+    BeaconTabId refused = beacon_reopen_closed_tab(browser);
+    CHECK(refused != 0, "the refused tab is still there to reopen");
+    beacon_close_tab(browser, refused);
+    pump(browser);
+
     beacon_close_tab(browser, second);
     pump(browser);
     CHECK(beacon_tab_count(browser) == 1, "closing another leaves one");
