@@ -2935,8 +2935,10 @@ impl BrowserWindow {
         let Some(closed) = self.beacon.borrow_mut().closed_mut().pop() else {
             return;
         };
-        if let Some(tab_id) = self.open_tab(closed.position, &closed.url, None) {
-            self.activate_tab(tab_id);
+        match self.open_tab(closed.position, &closed.url, None) {
+            Some(tab_id) => self.activate_tab(tab_id),
+            // Refused at the tab limit: keep it for the next try.
+            None => self.beacon.borrow_mut().closed_mut().push(closed.url, closed.position),
         }
     }
 
