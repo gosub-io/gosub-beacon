@@ -2930,15 +2930,18 @@ impl BrowserWindow {
         !self.beacon.borrow().closed().is_empty()
     }
 
-    /// Reopen the most recently closed tab at its old position (Ctrl+Shift+T).
+    /// Reopen the most recently closed tab at its old position (Ctrl+Shift+T). At the tab limit
+    /// it stays closed, to be reopened later.
     pub(crate) fn reopen_closed_tab(&self) {
+        if self.tab_limit_reached() {
+            self.show_tab_limit();
+            return;
+        }
         let Some(closed) = self.beacon.borrow_mut().closed_mut().pop() else {
             return;
         };
-        match self.open_tab(closed.position, &closed.url, None) {
-            Some(tab_id) => self.activate_tab(tab_id),
-            // Refused at the tab limit: keep it for the next try.
-            None => self.beacon.borrow_mut().closed_mut().push(closed.url, closed.position),
+        if let Some(tab_id) = self.open_tab(closed.position, &closed.url, None) {
+            self.activate_tab(tab_id);
         }
     }
 
@@ -5213,17 +5216,20 @@ impl BrowserWindow {
     /// Opens a new tab at the given position, with the given URL and title. If the position is None,
     /// the tab will be added at the end of the tab-bar.
     fn open_tab(&self, position: Option<usize>, url_str: &str, title: Option<&str>) -> Option<TabId> {
-        let open = self.tab_manager.lock().unwrap().tab_count();
-        let full = self
-            .engine
-            .borrow()
-            .as_ref()
-            .is_some_and(|e| beacon_core::engine::tab_limit_reached(e.settings(), open));
-        if full {
+        if self.tab_limit_reached() {
             self.show_tab_limit();
             return None;
         }
         self.open_tab_with_history(position, url_str, title, None)
+    }
+
+    /// Whether this window is at `useragent.tab.max_opened`.
+    fn tab_limit_reached(&self) -> bool {
+        let open = self.tab_manager.lock().unwrap().tab_count();
+        self.engine
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| beacon_core::engine::tab_limit_reached(e.settings(), open))
     }
 
     /// Say a new tab was refused, in a bubble under the new-tab button.

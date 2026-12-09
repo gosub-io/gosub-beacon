@@ -637,11 +637,16 @@ impl BeaconBrowser {
     /// Shared by `beacon_open_tab` and `beacon_reopen_closed_tab` so a reopened tab is in
     /// every respect an ordinary one. 0 at `useragent.tab.max_opened`.
     fn open_tab_at(&mut self, address: &str, position: Option<usize>) -> u64 {
-        let open = self.tabs.lock().unwrap().tab_count();
-        if beacon_core::engine::tab_limit_reached(self.engine.settings(), open) {
+        if self.tab_limit_reached() {
             return 0;
         }
         self.open_tab_with_history(address, position, None)
+    }
+
+    /// Whether this browser is at `useragent.tab.max_opened`.
+    fn tab_limit_reached(&self) -> bool {
+        let open = self.tabs.lock().unwrap().tab_count();
+        beacon_core::engine::tab_limit_reached(self.engine.settings(), open)
     }
 
     /// [`open_tab_at`](Self::open_tab_at), with a saved history for the engine tab to take
@@ -1009,20 +1014,19 @@ pub unsafe extern "C" fn beacon_open_tab_after(browser: *mut BeaconBrowser, url:
 }
 
 /// Reopen the most recently closed tab, at the position it was closed from. Returns its
-/// handle, or 0 when nothing has been closed or the tab limit is reached; a refused tab stays
-/// on the closed list.
+/// handle, or 0 when nothing has been closed or the tab limit is reached; at the limit the tab
+/// stays on the closed list.
 ///
 /// # Safety
 /// `browser` must be a live handle from [`beacon_new`].
 #[no_mangle]
 pub unsafe extern "C" fn beacon_reopen_closed_tab(browser: *mut BeaconBrowser) -> u64 {
     let b = browser!(browser, 0);
-    let Some(closed) = b.beacon.closed_mut().pop() else { return 0 };
-    let tab = b.open_tab_at(&closed.url, closed.position);
-    if tab == 0 {
-        b.beacon.closed_mut().push(closed.url, closed.position);
+    if b.tab_limit_reached() {
+        return 0;
     }
-    tab
+    let Some(closed) = b.beacon.closed_mut().pop() else { return 0 };
+    b.open_tab_at(&closed.url, closed.position)
 }
 
 /// # Safety
