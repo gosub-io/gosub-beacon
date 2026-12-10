@@ -174,6 +174,8 @@ pub struct BrowserWindow {
     pub origins_model: gtk4::gio::ListStore,
     /// The Processes tab's rows, updated in place like the others'.
     pub processes_model: gtk4::gio::ListStore,
+    /// The Processes tab's CPU readings, kept between refreshes.
+    pub processes_cpu: RefCell<beacon_core::processes::CpuMeter>,
     /// The loads the Timeline's picker offers, oldest first, by navigation id.
     pub timeline_navs: RefCell<Vec<uuid::Uuid>>,
     /// The load the reader picked, or `None` to follow the newest.
@@ -360,6 +362,7 @@ impl Default for BrowserWindow {
             report_model: gtk4::gio::ListStore::new::<super::rows::ReportRow>(),
             origins_model: gtk4::gio::ListStore::new::<super::rows::OriginRow>(),
             processes_model: gtk4::gio::ListStore::new::<super::rows::ProcessRow>(),
+            processes_cpu: RefCell::new(beacon_core::processes::CpuMeter::default()),
             timeline_navs: RefCell::new(Vec::new()),
             timeline_selected: RefCell::new(None),
             timeline_drawn: Rc::new(RefCell::new(None)),
@@ -1552,6 +1555,7 @@ impl BrowserWindow {
             ("Process", "name", Some(260), 0.0),
             ("PID", "pid", Some(72), 1.0),
             ("Memory", "memory", Some(88), 1.0),
+            ("CPU", "cpu", Some(72), 1.0),
             ("Uptime", "uptime", Some(80), 1.0),
             ("Serves", "detail", None, 0.0),
         ] {
@@ -1561,19 +1565,27 @@ impl BrowserWindow {
     }
 
     fn refresh_processes(&self, needle: &str) {
-        use beacon_core::processes::format_uptime;
+        use beacon_core::processes::{format_cpu, format_uptime};
 
         let (renderers, tier) = match self.engine.borrow().as_ref() {
             Some(engine) => (engine.renderers(), engine.renderer_tier()),
             None => (Vec::new(), None),
         };
-        let all = beacon_core::processes::tree(&renderers, tier.as_deref());
+        let (all, total_cpu) = {
+            let mut cpu = self.processes_cpu.borrow_mut();
+            let all = beacon_core::processes::tree(&renderers, tier.as_deref(), &mut cpu);
+            (all, cpu.total())
+        };
         let total_kb: u64 = all.iter().filter_map(|p| p.rss_kb).sum();
-        self.devtools_summary.set_text(&format!(
+        let mut summary = format!(
             "{} processes · {} resident",
             all.len(),
             beacon_core::devtools::format_bytes(total_kb * 1024)
-        ));
+        );
+        if let Some(total_cpu) = total_cpu {
+            summary.push_str(&format!(" · {} CPU", format_cpu(total_cpu)));
+        }
+        self.devtools_summary.set_text(&summary);
 
         // A filter keeps a matching process's place in the tree, so its indent still says
         // what it hangs under.
@@ -1601,6 +1613,7 @@ impl BrowserWindow {
             set_changed!(item, name, set_name, name);
             set_changed!(item, pid, set_pid, process.pid.to_string());
             set_changed!(item, memory, set_memory, memory);
+            set_changed!(item, cpu, set_cpu, process.cpu_percent.map(format_cpu).unwrap_or_default());
             set_changed!(item, uptime, set_uptime, process.uptime_s.map(format_uptime).unwrap_or_default());
             set_changed!(item, detail, set_detail, process.detail.as_str());
             set_changed!(item, css, set_css, "monospace");
