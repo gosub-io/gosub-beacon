@@ -937,9 +937,7 @@ final class DeveloperPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             if let dns = request.dnsUs { rows.append(.pair("DNS took", Self.duration(dns))) }
             if let connect = request.connectUs { rows.append(.pair("Connect took", Self.duration(connect))) }
         } else if let total = request.elapsedUs {
-            if request.dnsUs == nil && request.connectUs == nil {
-                rows.append(.note("Connection reused: nothing was resolved or dialled for this request."))
-            }
+            if let note = request.connectionNote { rows.append(.note(note)) }
             if let dns = request.dnsUs { rows.append(.pair("DNS", Self.duration(dns))) }
             // Connect encloses DNS rather than following it: resolution happens inside the
             // connector being timed.

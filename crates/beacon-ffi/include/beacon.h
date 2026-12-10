@@ -365,7 +365,8 @@ void beacon_timing_reset(BeaconBrowser *browser);
  */
 
 /* A field the engine never reported, as distinct from one that is really zero: a request
- * served by a pooled connection resolved nothing, which is not resolving in no time. */
+ * that resolved nothing (a pooled connection, a cache hit, a file: load) is not one that
+ * resolved in no time. `connection` on the row says which it was. */
 #define BEACON_ABSENT UINT64_MAX
 
 typedef enum {
@@ -399,17 +400,30 @@ typedef enum {
     BEACON_CACHE_OTHER = 5         /* an outcome this build does not know                  */
 } BeaconCacheOutcome;
 
+/* What a request did for a connection, which dns_us and connect_us alone cannot say: a cache
+ * hit or a file: load has neither and made no connection at all. 0 is "nothing reported". */
+typedef enum {
+    BEACON_CONNECTION_UNREPORTED = 0,  /* no response (yet), joined another fetch, or a
+                                        * scheme that connects without reporting it         */
+    BEACON_CONNECTION_OPENED = 1,      /* resolved a name or dialled: dns_us / connect_us   */
+    BEACON_CONNECTION_REUSED = 2,      /* sent and answered, nothing dialled: pooled        */
+    BEACON_CONNECTION_CACHED = 3,      /* the HTTP cache answered, nothing was sent         */
+    BEACON_CONNECTION_LOCAL = 4        /* file:, data:, blob:, about:, gosub:               */
+} BeaconConnectionUse;
+
 typedef struct {
     uint64_t started_ms;      /* first seen, ms since the epoch; rows are in this order   */
     uint64_t received_bytes;
     uint64_t content_length;  /* what the server said it would send; BEACON_ABSENT if not */
     uint64_t elapsed_us;      /* BEACON_ABSENT while still in flight                      */
-    uint64_t dns_us;          /* BEACON_ABSENT on a reused connection                     */
+    uint64_t dns_us;          /* BEACON_ABSENT when nothing was resolved; see connection  */
     uint64_t connect_us;      /* encloses dns_us rather than following it                 */
     uint64_t headers_ms;      /* when the response headers landed, same clock as started  */
     uint32_t status;          /* 0 until a response line arrives                          */
     BeaconRequestState state;
     BeaconRequestPhase phase;
+    /* What it did for a connection; beacon_net_connection_note says it in words. */
+    BeaconConnectionUse connection;
     size_t request_header_count;
     size_t response_header_count;
     size_t redirect_count;
@@ -455,6 +469,9 @@ char *beacon_net_state_label(BeaconBrowser *browser, size_t index);
 char *beacon_net_phase_label(BeaconBrowser *browser, size_t index);
 /* What to suspect about a request stuck in this phase, in words for a person. */
 char *beacon_net_phase_hint(BeaconBrowser *browser, size_t index);
+/* Why a request shows no DNS or connect time: a reused connection, a cache hit, a local
+ * scheme, or nothing reported. NULL when it opened a connection, whose timing says so. */
+char *beacon_net_connection_note(BeaconBrowser *browser, size_t index);
 /* "TLS", "timeout", "no connection" -- the kind of failure, when the stack classified it.
  * A status column showing this rather than "err" is the difference between a panel that
  * sends you somewhere and one that does not. */
