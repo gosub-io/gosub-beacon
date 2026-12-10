@@ -51,8 +51,8 @@ Body capture and sensitive headers (`Cookie`, `Authorization`) are off by defaul
 the window's visibility: closing the panel stops capturing them. What was already captured
 stays in the request log until it is evicted or cleared.
 
-Fields the engine never reported show as `-` rather than `0`: a request on a pooled
-connection resolves nothing, which is not the same as resolving instantly.
+Fields the engine never reported show as `-` rather than `0`: a request that resolved nothing
+(a pooled connection, a cache hit, a `file:` load) did not resolve instantly.
 
 Set `BEACON_DEVTOOLS=1` to open the panel at launch, or `BEACON_DEVTOOLS=all` to raise the
 settings and downloads windows with it. Both exist because over ssh a GUI lands in session 0,

@@ -15,8 +15,8 @@ use beacon_core::devtools;
 use crate::{to_c_string, BeaconBrowser};
 
 /// A field the engine never reported, as distinct from one that really is zero: a request
-/// served from a pooled connection resolved nothing, which is not the same as resolving in
-/// no time at all.
+/// that resolved nothing (a pooled connection, a cache hit, a `file:` load) is not the same
+/// as one that resolved in no time at all. `connection` on the row says which it was.
 pub const BEACON_ABSENT: u64 = u64::MAX;
 
 #[repr(u32)]
@@ -60,6 +60,34 @@ pub enum BeaconCacheOutcome {
     Other = 5,
 }
 
+/// What a request did for a connection, which no DNS or connect time alone can say: a cache
+/// hit or a `file:` load has neither, and made no connection at all. 0 is "nothing reported".
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeaconConnectionUse {
+    /// No response yet, failed or stopped before one, joined another request's fetch, or a
+    /// scheme that connects without reporting it.
+    Unreported = 0,
+    /// A name was resolved or a connection dialled: `dns_us` / `connect_us` show it.
+    Opened = 1,
+    /// Sent and answered with nothing resolved or dialled: a pooled connection.
+    Reused = 2,
+    /// The HTTP cache answered and nothing was sent.
+    Cached = 3,
+    /// Served without the network: `file:`, `data:`, `blob:`, `about:`, `gosub:`.
+    Local = 4,
+}
+
+fn connection_use(request: &devtools::NetRequest) -> BeaconConnectionUse {
+    match request.connection_use() {
+        devtools::ConnectionUse::Unreported => BeaconConnectionUse::Unreported,
+        devtools::ConnectionUse::Opened => BeaconConnectionUse::Opened,
+        devtools::ConnectionUse::Reused => BeaconConnectionUse::Reused,
+        devtools::ConnectionUse::Cached => BeaconConnectionUse::Cached,
+        devtools::ConnectionUse::Local => BeaconConnectionUse::Local,
+    }
+}
+
 fn cache_outcome(outcome: Option<gosub_engine::events::CacheOutcome>) -> BeaconCacheOutcome {
     use gosub_engine::events::CacheOutcome;
     match outcome {
@@ -95,6 +123,8 @@ pub struct BeaconRequestRow {
     pub status: u32,
     pub state: BeaconRequestState,
     pub phase: BeaconRequestPhase,
+    /// What the request did for a connection; `beacon_net_connection_note` says it in words.
+    pub connection: BeaconConnectionUse,
     pub request_header_count: usize,
     pub response_header_count: usize,
     pub redirect_count: usize,
@@ -236,6 +266,7 @@ pub unsafe extern "C" fn beacon_net_at(browser: *mut BeaconBrowser, index: usize
             devtools::Phase::Receiving => BeaconRequestPhase::Receiving,
             devtools::Phase::Done => BeaconRequestPhase::Done,
         },
+        connection: connection_use(request),
         request_header_count: request.request_headers.len(),
         response_header_count: request.headers.len(),
         redirect_count: request.redirects.len(),
@@ -313,6 +344,11 @@ row_string!(
     beacon_net_phase_hint,
     "What a developer looking at a request stuck in this phase should suspect.",
     |r| Some(r.phase().hint().to_string())
+);
+row_string!(
+    beacon_net_connection_note,
+    "Why a request shows no DNS or connect time: a reused connection, a cache hit, a local scheme, or nothing reported. NULL when it opened a connection, whose timing says so itself.",
+    |r| r.connection_use().note().map(str::to_string)
 );
 row_string!(
     beacon_net_failure_label,
@@ -580,3 +616,184 @@ detail_value!(
     |r| r.preflights,
     |item| absent(item.elapsed_us)
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gosub_engine::events::{CacheOutcome, ResourceEvent};
+    use gosub_engine::net::req_ref_tracker::RequestReference;
+
+    /// The recorder is process-wide and tests run in parallel, so each test follows only the
+    /// request it started.
+    struct Request(ResourceEvent);
+
+    impl Request {
+        fn start(url: &str) -> Self {
+            let event = ResourceEvent::Started {
+                request_id: Default::default(),
+                reference: RequestReference::Document(1),
+                url: url.into(),
+                kind: gosub_engine::net::types::ResourceKind::Fetch,
+                initiator: gosub_engine::net::types::Initiator::Script,
+            };
+            devtools::record_resource(None, &event);
+            Request(event)
+        }
+
+        fn follow(&self, make: impl FnOnce(gosub_engine::events::RequestId, RequestReference) -> ResourceEvent) {
+            let ResourceEvent::Started { request_id, reference, .. } = &self.0 else {
+                unreachable!("built by start()")
+            };
+            devtools::record_resource(None, &make(*request_id, *reference));
+        }
+
+        fn sent_and_answered(&self, url: &str) {
+            self.follow(|request_id, reference| ResourceEvent::RequestSent {
+                request_id,
+                reference,
+                url: url.into(),
+                method: "GET".into(),
+                headers: Vec::new(),
+            });
+            self.follow(|request_id, reference| ResourceEvent::Headers {
+                request_id,
+                reference,
+                url: url.into(),
+                status: 200,
+                content_length: None,
+                content_type: None,
+                headers: Vec::new(),
+            });
+        }
+
+        fn cache(&self, url: &str, outcome: CacheOutcome) {
+            self.follow(|request_id, reference| ResourceEvent::Cache {
+                request_id,
+                reference,
+                url: url.into(),
+                outcome,
+            });
+        }
+
+        /// What the row says once the request finished.
+        fn finished(&self, url: &str) -> BeaconConnectionUse {
+            self.follow(|request_id, reference| ResourceEvent::Finished {
+                request_id,
+                reference,
+                url: url::Url::parse(url).unwrap(),
+                received_bytes: 10,
+                elapsed: Some(std::time::Duration::from_micros(800)),
+            });
+            self.row_use()
+        }
+
+        fn row_use(&self) -> BeaconConnectionUse {
+            let ResourceEvent::Started { request_id, .. } = &self.0 else {
+                unreachable!("built by start()")
+            };
+            let row = devtools::requests(None)
+                .into_iter()
+                .find(|r| r.id == request_id.0)
+                .expect("the row was recorded");
+            connection_use(&row)
+        }
+    }
+
+    #[test]
+    fn a_cache_hit_is_not_called_reused() {
+        let url = "https://ffi-cache.test/hit.js";
+        let request = Request::start(url);
+        request.cache(url, CacheOutcome::Hit);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Cached);
+    }
+
+    #[test]
+    fn a_stale_cache_hit_is_not_called_reused() {
+        let url = "https://ffi-cache.test/stale.js";
+        let request = Request::start(url);
+        request.cache(url, CacheOutcome::Stale);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Cached);
+    }
+
+    #[test]
+    fn file_and_data_loads_are_local() {
+        for url in ["file:///tmp/ffi-page.html", "data:text/plain,ffi"] {
+            let request = Request::start(url);
+            assert_eq!(request.finished(url), BeaconConnectionUse::Local, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_request_sent_without_setup_timing_reused_a_connection() {
+        let url = "https://ffi-pool.test/second.css";
+        let request = Request::start(url);
+        request.sent_and_answered(url);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Reused);
+    }
+
+    #[test]
+    fn a_revalidated_response_reused_a_connection() {
+        let url = "https://ffi-cache.test/checked.js";
+        let request = Request::start(url);
+        request.sent_and_answered(url);
+        request.cache(url, CacheOutcome::Validated);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Reused);
+    }
+
+    #[test]
+    fn a_request_that_dialled_opened_a_connection() {
+        let url = "https://ffi-fresh.test/";
+        let request = Request::start(url);
+        request.follow(|request_id, reference| ResourceEvent::DnsResolved {
+            request_id,
+            reference,
+            host: "ffi-fresh.test".into(),
+            elapsed_us: 900,
+        });
+        request.follow(|request_id, reference| ResourceEvent::Connected {
+            request_id,
+            reference,
+            elapsed_us: 4_000,
+        });
+        request.sent_and_answered(url);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Opened);
+    }
+
+    /// A name that does not resolve reports no DNS time either, so this is not reused.
+    #[test]
+    fn a_request_that_failed_before_a_response_is_unreported() {
+        let url = "https://ffi-nowhere.test/";
+        let request = Request::start(url);
+        request.follow(|request_id, reference| ResourceEvent::RequestSent {
+            request_id,
+            reference,
+            url: url.into(),
+            method: "GET".into(),
+            headers: Vec::new(),
+        });
+        request.follow(|request_id, reference| ResourceEvent::Failed {
+            request_id,
+            reference,
+            url: url.into(),
+            error: gosub_engine::events::LoadError::Connect {
+                message: "dns error: no such host".into(),
+            },
+        });
+        assert_eq!(request.row_use(), BeaconConnectionUse::Unreported);
+    }
+
+    /// gemini: dials a connection of its own and reports no timing for it.
+    #[test]
+    fn a_gemini_load_is_unreported() {
+        let url = "gemini://ffi-capsule.test/";
+        let request = Request::start(url);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Unreported);
+    }
+
+    #[test]
+    fn a_finished_request_with_nothing_reported_is_unreported() {
+        let url = "https://ffi-shared.test/app.js";
+        let request = Request::start(url);
+        assert_eq!(request.finished(url), BeaconConnectionUse::Unreported);
+    }
+}

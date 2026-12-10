@@ -453,8 +453,8 @@ internal static partial class BeaconNative
 
     /// <summary>
     /// Marks a field the engine never reported, as distinct from one that is really zero: a
-    /// request on a pooled connection resolves nothing rather than resolving instantly.
-    /// Render it as "-", not 0.
+    /// request that resolved nothing (a pooled connection, a cache hit, a file: load) did not
+    /// resolve instantly. Render it as "-", not 0; Request.Connection says which it was.
     /// </summary>
     public const ulong Absent = ulong.MaxValue;
 
@@ -489,6 +489,17 @@ internal static partial class BeaconNative
         Other = 5,        // an outcome this build does not know
     }
 
+    /// <summary>What a request did for a connection, which DnsUs and ConnectUs alone cannot
+    /// say: a cache hit or a file: load has neither and made no connection.</summary>
+    public enum ConnectionUse : uint
+    {
+        Unreported = 0,   // no response (yet), joined another fetch, or not reported
+        Opened = 1,       // resolved a name or dialled: DnsUs / ConnectUs
+        Reused = 2,       // sent and answered, nothing dialled: a pooled connection
+        Cached = 3,       // the HTTP cache answered, nothing was sent
+        Local = 4,        // file:, data:, blob:, about:, gosub:
+    }
+
     // Must match BeaconRequestRow field for field: beacon_net_at writes the whole struct.
     [StructLayout(LayoutKind.Sequential)]
     public struct Request
@@ -497,12 +508,13 @@ internal static partial class BeaconNative
         public ulong ReceivedBytes;
         public ulong ContentLength;  // what the server said it would send; Absent if not
         public ulong ElapsedUs;      // Absent while still in flight
-        public ulong DnsUs;          // Absent on a reused connection
+        public ulong DnsUs;          // Absent when nothing was resolved; see Connection
         public ulong ConnectUs;      // encloses DnsUs rather than following it
         public ulong HeadersMs;      // when the response headers landed, same clock as started
         public uint Status;          // 0 until a response line arrives
         public RequestState State;
         public RequestPhase Phase;
+        public ConnectionUse Connection;  // what it did for a connection
         public nuint RequestHeaderCount;
         public nuint ResponseHeaderCount;
         public nuint RedirectCount;

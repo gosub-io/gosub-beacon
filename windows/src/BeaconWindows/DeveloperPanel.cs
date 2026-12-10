@@ -378,8 +378,8 @@ internal sealed class DeveloperPanel : Window
     }
 
     /// <summary>
-    /// Microseconds, or "-" for a field the engine never reported. A request on a pooled
-    /// connection resolves nothing rather than resolving instantly.
+    /// Microseconds, or "-" for a field the engine never reported. A request that resolved
+    /// nothing (a pooled connection, a cache hit, a file: load) did not resolve instantly.
     /// </summary>
     internal static string FormatUs(ulong us) => us == BeaconNative.Absent
         ? "-"

@@ -734,6 +734,13 @@ int main(void) {
      * reading past the end of each list must say "nothing" in that list's own terms. */
     CHECK(row.cache_answer == BEACON_CACHE_NONE, "a file:// load was not answered from cache");
     CHECK(row.retry_count == 0 && row.preflight_count == 0 && row.auth_count == 0, "and has nothing to list");
+    /* No DNS or connect time either, and that is not a reused connection: it made none. */
+    CHECK(row.connection == BEACON_CONNECTION_LOCAL, "a file:// load made no connection (%u)", (unsigned)row.connection);
+    char *connection = beacon_net_connection_note(browser, 0);
+    CHECK(connection != NULL && strstr(connection, "Not a network request") != NULL, "and the note says so (%s)",
+          connection ? connection : "null");
+    beacon_string_free(connection);
+    CHECK(beacon_net_connection_note(browser, requests) == NULL, "one past the last row has no connection note");
     CHECK(beacon_net_tls_host(browser, 0) == NULL && beacon_net_tls_fingerprint(browser, 0) == NULL,
           "and no TLS failure");
     CHECK(beacon_net_cache_outcome(browser, 0, 9999) == BEACON_CACHE_NONE, "an out-of-range cache entry is NONE");

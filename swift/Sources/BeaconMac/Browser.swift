@@ -339,6 +339,9 @@ final class Browser {
         let stateLabel: String
         let phaseLabel: String
         let phaseHint: String
+        /// Why there is no DNS or connect time: a reused connection, a cache hit, a local
+        /// scheme, or nothing reported. nil when the request opened a connection.
+        let connectionNote: String?
         let failureLabel: String?
         let failureHint: String?
         let requestHeaders: [(String, String)]
@@ -351,7 +354,7 @@ final class Browser {
         let contentLength: UInt64?
         /// nil while the request is still in flight.
         let elapsedUs: UInt64?
-        /// nil on a connection that was reused, which resolved and dialled nothing.
+        /// nil when nothing was resolved; see `connectionNote`.
         let dnsUs: UInt64?
         let connectUs: UInt64?
         /// When the response headers landed, on the same clock as `startedMs`. The split
@@ -386,6 +389,7 @@ final class Browser {
                 stateLabel: takeString(beacon_net_state_label(handle, index)),
                 phaseLabel: takeString(beacon_net_phase_label(handle, index)),
                 phaseHint: takeString(beacon_net_phase_hint(handle, index)),
+                connectionNote: optionalString(beacon_net_connection_note(handle, index)),
                 failureLabel: optionalString(beacon_net_failure_label(handle, index)),
                 failureHint: optionalString(beacon_net_failure_hint(handle, index)),
                 requestHeaders: (0..<row.request_header_count).map { i in
