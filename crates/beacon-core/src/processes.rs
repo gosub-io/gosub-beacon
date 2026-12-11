@@ -30,7 +30,7 @@ pub struct Process {
     pub uptime_s: Option<u64>,
     /// CPU use over the last window of at least a second, in percent of one core, as `top`
     /// counts it: a process busy on two cores reads 200. `None` until the window it was first
-    /// read in closes, and again after the panel was hidden.
+    /// read in closes, and again after the panel was hidden for more than three seconds.
     pub cpu_percent: Option<f64>,
 }
 
@@ -118,7 +118,8 @@ impl CpuMeter {
     /// in steps of 4 %.
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
     /// The longest. The panel is only read while it shows; a window that spans the time it
-    /// was hidden would show an average over minutes as the last second.
+    /// was hidden would show an average over minutes as the last second. A shorter hide only
+    /// makes the next window longer, up to this.
     const STALE: std::time::Duration = std::time::Duration::from_secs(3);
 
     /// Takes the readings `(pid, start, ticks)` made at `now`, which is `boot_ticks` after
@@ -169,7 +170,8 @@ impl CpuMeter {
     }
 
     /// The CPU use of every process over the last full window, in percent of one core. `None`
-    /// before the first window closes and after the panel was hidden.
+    /// before the first window closes and after the panel was hidden for more than three
+    /// seconds.
     pub fn total(&self) -> Option<f64> {
         self.last_total
     }
