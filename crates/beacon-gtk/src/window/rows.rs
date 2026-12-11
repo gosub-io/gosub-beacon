@@ -274,6 +274,8 @@ mod imp_process {
         #[property(get, set)]
         pub memory: RefCell<String>,
         #[property(get, set)]
+        pub cpu: RefCell<String>,
+        #[property(get, set)]
         pub uptime: RefCell<String>,
         #[property(get, set)]
         pub detail: RefCell<String>,
