@@ -936,24 +936,28 @@ final class DeveloperPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             rows.append(.note(request.phaseHint))
             if let dns = request.dnsUs { rows.append(.pair("DNS took", Self.duration(dns))) }
             if let connect = request.connectUs { rows.append(.pair("Connect took", Self.duration(connect))) }
-        } else if let total = request.elapsedUs {
+        } else if request.elapsedUs == nil && request.dnsUs == nil && request.connectUs == nil {
+            // Only a finished request has a total, so a failed or stopped one is checked for
+            // DNS and connect times too.
+            rows.append(.note("No timing recorded: this request is \(request.stateLabel)."))
+        } else {
             if let note = request.connectionNote { rows.append(.note(note)) }
             if let dns = request.dnsUs { rows.append(.pair("DNS", Self.duration(dns))) }
             // Connect encloses DNS rather than following it: resolution happens inside the
             // connector being timed.
             if let connect = request.connectUs { rows.append(.pair("Connect", Self.duration(connect))) }
-            let wait = request.headersMs.map { min(($0 &- request.startedMs) * 1000, total) } ?? 0
-            rows.append(.pair("Waiting", Self.duration(wait)))
-            rows.append(.pair("Receiving", Self.duration(total &- wait)))
-            rows.append(.pair("Total", Self.duration(total)))
-            rows.append(
-                .note(
-                    "Waiting is the time to the response headers; receiving is the body after them. "
-                        + "Blocked, TLS setup and send time are not reported by the network stack."
+            if let total = request.elapsedUs {
+                let wait = request.headersMs.map { min(($0 &- request.startedMs) * 1000, total) } ?? 0
+                rows.append(.pair("Waiting", Self.duration(wait)))
+                rows.append(.pair("Receiving", Self.duration(total &- wait)))
+                rows.append(.pair("Total", Self.duration(total)))
+                rows.append(
+                    .note(
+                        "Waiting is the time to the response headers; receiving is the body after them. "
+                            + "Blocked, TLS setup and send time are not reported by the network stack."
+                    )
                 )
-            )
-        } else {
-            rows.append(.note("No timing recorded: this request is \(request.stateLabel)."))
+            }
         }
         return rows
     }
