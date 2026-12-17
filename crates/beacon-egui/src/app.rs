@@ -400,7 +400,7 @@ impl BeaconApp {
     /// [`open_tab`](Self::open_tab), with a saved history for the engine tab to take instead
     /// of loading `url` as a new page.
     fn open_tab_with_history(&mut self, url: &str, history: Option<gosub_engine::tab::History>) -> Option<TabId> {
-        let (_mode, url) = beacon_core::address_parser::GosubAddressParser::parse(url).ok()?;
+        let (_mode, url) = beacon_core::address_parser::GosubAddressParser::parse_address(url).ok()?;
 
         // The game is not an engine page: its tab gets a blank one underneath.
         let dive = beacon_core::dive::is_dive(&url);
@@ -1448,7 +1448,11 @@ impl eframe::App for BeaconApp {
                         }
                     });
                     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let target = self.address_bar.clone();
+                        // Typed: words go to the search engine.
+                        let target = match self.engine.as_ref() {
+                            Some(engine) => engine.resolve_typed(&self.address_bar),
+                            None => self.address_bar.clone(),
+                        };
                         self.navigate_active(&target);
                     }
 
@@ -2256,7 +2260,7 @@ impl BeaconApp {
     /// frontend uses so `example.com` and `/etc/hosts` behave the same in both.
     fn navigate_active(&mut self, address: &str) {
         self.fling = None;
-        let Ok((_mode, url)) = beacon_core::address_parser::GosubAddressParser::parse(address) else {
+        let Ok((_mode, url)) = beacon_core::address_parser::GosubAddressParser::parse_address(address) else {
             self.toasts.push(format!("cannot parse address: {address}"));
             return;
         };

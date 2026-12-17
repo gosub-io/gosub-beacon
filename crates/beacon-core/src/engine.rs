@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use crate::address_parser::{Address, GosubAddressParser, GosubRenderMode};
+use crate::search::SearchEngine;
 use beacon_profile::crypto::Store;
 use gosub_engine::cookies::{CookieJarHandle, CookieStoreHandle, DefaultCookieJar, SqliteCookieStore};
 use gosub_engine::events::EngineEvent;
@@ -416,6 +418,18 @@ impl<C: BeaconConfig> BrowserEngine<C> {
         true
     }
 
+    /// Whether `input`, typed into the address bar, is an address or words to search for.
+    /// A single word is an address only when it was visited as a host before.
+    pub fn classify_address(&self, input: &str) -> anyhow::Result<Address> {
+        classify_typed(input, self.places.as_ref())
+    }
+
+    /// What to load for `input`, typed into the address bar. Only for typed text: a URL the
+    /// shell holds goes straight to [`GosubAddressParser::parse_address`].
+    pub fn resolve_typed(&self, input: &str) -> String {
+        resolve_typed(input, self.places.as_ref(), self.settings())
+    }
+
     /// The engine's settings store (backs the `gosub://config` page).
     pub fn settings(&self) -> &gosub_engine::Config {
         self.engine.settings()
@@ -557,7 +571,76 @@ pub(crate) fn beacon_settings() -> gosub_engine::Config {
                 gosub_engine::Setting::Bool(true),
             )
         },
+        gosub_engine::SettingInfo {
+            label: Some("Search engine".to_string()),
+            constraint: Some(gosub_engine::Constraint::Enum(
+                crate::search::PRESETS
+                    .iter()
+                    .map(|(id, ..)| id.to_string())
+                    .chain([crate::search::CUSTOM.to_string()])
+                    .collect(),
+            )),
+            choices: crate::search::PRESETS
+                .iter()
+                .map(|(id, name, _)| gosub_engine::Choice {
+                    value: id.to_string(),
+                    label: Some(name.to_string()),
+                    description: None,
+                })
+                .chain([gosub_engine::Choice {
+                    value: crate::search::CUSTOM.to_string(),
+                    label: Some("Custom".to_string()),
+                    description: Some("The search URL below.".to_string()),
+                }])
+                .collect(),
+            ..gosub_engine::SettingInfo::new(
+                "search.engine",
+                "Where words typed into the address bar are searched for.",
+                gosub_engine::Setting::String(crate::search::PRESETS[0].0.to_string()),
+            )
+        },
+        gosub_engine::SettingInfo {
+            label: Some("Custom search URL".to_string()),
+            ..gosub_engine::SettingInfo::new(
+                "search.custom_url",
+                "Search URL for the custom engine, with {searchTerms} where the words go.",
+                gosub_engine::Setting::String(String::new()),
+            )
+        },
     ])
+}
+
+/// Whether `input`, typed into the address bar, is an address or words to search for, with
+/// `places` as the history that makes a single word an address.
+fn classify_typed(input: &str, places: &dyn gosub_engine::places::Places) -> anyhow::Result<Address> {
+    GosubAddressParser::parse(input, &|host| visited_scheme(places, host))
+}
+
+/// What to load for `input`, typed into the address bar: the search engine's results for
+/// words, the URL for an address. An address with a render mode, and input that is neither,
+/// come back as typed, for [`GosubAddressParser::parse_address`] to load or to report.
+fn resolve_typed(input: &str, places: &dyn gosub_engine::places::Places, settings: &gosub_engine::Config) -> String {
+    match classify_typed(input, places) {
+        Ok(Address::Search(words)) => match SearchEngine::for_search(settings).url_for(&words) {
+            Ok(url) => url.to_string(),
+            Err(e) => {
+                log::warn!("search for {words:?}: {e}");
+                input.to_string()
+            }
+        },
+        Ok(Address::Url(GosubRenderMode::Rendered, url)) => url.to_string(),
+        Ok(Address::Url(..)) | Err(_) => input.trim().to_string(),
+    }
+}
+
+/// The scheme `host` was visited over, when a page on it (without a port) is in `places`.
+fn visited_scheme(places: &dyn gosub_engine::places::Places, host: &str) -> Option<String> {
+    places
+        .query_visited(&format!("://{host}/"), 20)
+        .into_iter()
+        .filter_map(|page| url::Url::parse(&page.url).ok())
+        .find(|url| url.host_str() == Some(host) && url.port().is_none())
+        .map(|url| url.scheme().to_string())
 }
 
 /// Identify as Beacon on the wire; the engine alone would send only its Gosub token. Set for
@@ -636,6 +719,59 @@ mod tests {
             form: None,
         };
         provider(&req).map(|page| page.html)
+    }
+
+    #[test]
+    fn a_host_is_visited_over_the_scheme_of_its_pages() {
+        use gosub_engine::places::Places;
+
+        let places = gosub_engine::places::MemoryPlaces::new();
+        places.record_visit("http://jira/browse/GOS-1", "");
+        places.record_visit("https://wiki:8443/", "");
+        places.record_visit("https://example.com/?next=http://intranet/", "");
+
+        assert_eq!(visited_scheme(&places, "jira").as_deref(), Some("http"));
+        assert_eq!(visited_scheme(&places, "wiki"), None, "only over a port");
+        assert_eq!(visited_scheme(&places, "intranet"), None, "only named in a query");
+        assert_eq!(visited_scheme(&places, "weather"), None);
+    }
+
+    #[test]
+    fn typed_text_resolves_to_a_search_or_an_address() {
+        use gosub_engine::places::Places;
+
+        let places = gosub_engine::places::MemoryPlaces::new();
+        places.record_visit("http://jira/", "");
+        let settings = gosub_engine::Config::new(Vec::new());
+        settings.merge(&beacon_settings(), "useragent");
+
+        let resolve = |input: &str| resolve_typed(input, &places, &settings);
+        assert_eq!(resolve("rust lang"), "https://html.duckduckgo.com/html/?q=rust+lang");
+        assert_eq!(resolve("weather"), "https://html.duckduckgo.com/html/?q=weather");
+        assert_eq!(resolve("jira"), "http://jira/", "visited, over the scheme it was visited with");
+        assert_eq!(resolve(" example.com "), "https://example.com/");
+        assert_eq!(resolve(" view-source:example.com "), "view-source:example.com");
+        assert_eq!(resolve("https://exa mple.com"), "https://exa mple.com", "left for the error page");
+
+        settings
+            .set_transient(crate::search::ENGINE_KEY, gosub_engine::Setting::String("brave".into()))
+            .unwrap();
+        assert_eq!(resolve("weather"), "https://search.brave.com/search?q=weather");
+    }
+
+    #[test]
+    fn the_search_engine_defaults_to_duckduckgo_and_takes_only_known_ones() {
+        let settings = gosub_engine::Config::new(Vec::new());
+        settings.merge(&beacon_settings(), "useragent");
+        assert_eq!(SearchEngine::from_settings(&settings).name(), "DuckDuckGo");
+
+        settings
+            .set_transient(crate::search::ENGINE_KEY, gosub_engine::Setting::String("google".into()))
+            .unwrap_err();
+        settings
+            .set_transient(crate::search::ENGINE_KEY, gosub_engine::Setting::String("mojeek".into()))
+            .unwrap();
+        assert_eq!(SearchEngine::from_settings(&settings).name(), "Mojeek");
     }
 
     #[test]

@@ -52,6 +52,9 @@ jiff = "0.2.35"
 lazy_static = "1.5.0"
 log = "0.4.22"
 once_cell = "1.5"
+# The public suffix list, to tell `example.com` from `node.js` in the address bar. The engine
+# already uses it for cookies.
+psl = "2"
 sys-locale = "0.3.2"
 # The glibc locale tables: month and day names, week starts and clock formats for the
 # pickers.

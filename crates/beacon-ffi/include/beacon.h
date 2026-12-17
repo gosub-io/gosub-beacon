@@ -215,6 +215,11 @@ void beacon_move_tab(BeaconBrowser *browser, BeaconTabId tab, size_t index);
 /* ── commands ──────────────────────────────────────────────────────────────── */
 
 void beacon_navigate(BeaconBrowser *browser, BeaconTabId tab, const char *url);
+/* What to load for `text`, typed into the address bar: the search engine's results
+ * (useragent.search.engine) for words, the address otherwise. Pass the result to
+ * beacon_navigate or beacon_open_tab. Only for typed text: a bookmark or a link goes to
+ * those as it is. Free with beacon_string_free; NULL if `text` is not UTF-8. */
+char *beacon_resolve_typed(BeaconBrowser *browser, const char *text);
 /* These act on the active tab: the browser knows which that is, so the shell need not. */
 void beacon_back(BeaconBrowser *browser);
 void beacon_forward(BeaconBrowser *browser);

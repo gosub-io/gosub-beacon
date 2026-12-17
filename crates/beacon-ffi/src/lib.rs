@@ -652,7 +652,7 @@ impl BeaconBrowser {
     /// [`open_tab_at`](Self::open_tab_at), with a saved history for the engine tab to take
     /// instead of loading `address` as a new page.
     fn open_tab_with_history(&mut self, address: &str, position: Option<usize>, history: Option<gosub_engine::tab::History>) -> u64 {
-        let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse(address) else {
+        let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse_address(address) else {
             return 0;
         };
         // What the tab's address bar will read. For `view-source:` that is the prefixed
@@ -695,7 +695,7 @@ impl BeaconBrowser {
         // Answering a question loads its page again, so one left open past here would
         // pull the tab back from wherever it is going now.
         self.questions.retain(|_, question| question.tab_id != tab_id);
-        let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse(address) else {
+        let Ok((mode, url)) = beacon_core::address_parser::GosubAddressParser::parse_address(address) else {
             return;
         };
         match source_mode(&mode) {
@@ -1228,6 +1228,22 @@ pub unsafe extern "C" fn beacon_navigate(browser: *mut BeaconBrowser, tab: u64, 
     let Some(tab_id) = b.tab(tab) else { return };
     let Some(url) = to_str(url) else { return };
     b.load(tab_id, url);
+}
+
+/// What to load for `text`, typed into the address bar: the search engine's results for
+/// words, the address otherwise. Only for typed text; a bookmark or a link goes to
+/// [`beacon_navigate`] as it is. Free with [`beacon_string_free`]; NULL if `text` is not
+/// UTF-8.
+///
+/// # Safety
+/// `browser` must be a live handle; `text` a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn beacon_resolve_typed(browser: *mut BeaconBrowser, text: *const c_char) -> *mut c_char {
+    let b = browser!(browser, std::ptr::null_mut());
+    let Some(text) = to_str(text) else {
+        return std::ptr::null_mut();
+    };
+    to_c_string(&b.engine.resolve_typed(text))
 }
 
 macro_rules! active_command {

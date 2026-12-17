@@ -648,7 +648,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         let text = addressField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, currentTab != 0 else { return }
         suggestions.hide()
-        browser.navigate(currentTab, to: text)
+        browser.navigate(currentTab, to: browser.resolveTyped(text))
         window?.makeFirstResponder(pageView)
     }
 

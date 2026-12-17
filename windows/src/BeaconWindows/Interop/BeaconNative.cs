@@ -187,6 +187,9 @@ internal static partial class BeaconNative
     [DllImport(Lib, EntryPoint = "beacon_navigate")]
     public static extern void Navigate(IntPtr browser, ulong tab, [MarshalAs(UnmanagedType.LPUTF8Str)] string url);
 
+    [DllImport(Lib, EntryPoint = "beacon_resolve_typed")]
+    public static extern IntPtr ResolveTyped(IntPtr browser, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+
     [DllImport(Lib, EntryPoint = "beacon_back")]
     public static extern void Back(IntPtr browser);
 
