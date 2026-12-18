@@ -13,7 +13,7 @@ use std::sync::Arc;
 use gtk4::prelude::*;
 
 use beacon_core::engine::EngineTabId;
-use gosub_render_pipeline::render::backend::{anchored_tile_pos, ExternalHandle};
+use gosub_render_pipeline::render::backend::{tile_screen_pos, ExternalHandle};
 use gosub_render_pipeline::render::DefaultCompositor;
 
 /// The render configuration this frontend runs: Skia rasterization, Skia font system.
@@ -122,11 +122,11 @@ pub fn render_frame_gl(
         canvas.clear(skia_safe::Color4f::new(1.0, 1.0, 1.0, 1.0));
 
         // `target_scale` is the physical-px-per-CSS-px the shell wants on screen (display
-        // scale × page zoom). Tiles arrive rasterized at `tile_dpr`; the difference is bridged
-        // here, which also keeps stale tiles (rasterized at the previous zoom's dpr) at the
-        // correct on-screen size until fresh ones land.
+        // scale x page zoom), which the tab is told (`SetDisplayScale`) and draws its tiles at.
+        // Until tiles at a new zoom land, the ones held were drawn at another scale: scaling
+        // by the difference keeps them at the right size on screen meanwhile.
         let correction = match compositor.frame_for(tab_id) {
-            Some(ExternalHandle::TileCache { dpr: tile_dpr, .. }) => target_scale / tile_dpr.max(1) as f64,
+            Some(ExternalHandle::TileCache { scale, .. }) if scale > 0.0 => target_scale / scale,
             _ => 1.0,
         };
         if (correction - 1.0).abs() > 1e-3 {
@@ -142,7 +142,7 @@ pub fn render_frame_gl(
         let cull_h = (phys_h as f64 / correction).ceil() as i32;
 
         if let Some(ExternalHandle::TileCache {
-            dpr,
+            scale,
             scroll_x,
             scroll_y,
             tiles,
@@ -150,17 +150,17 @@ pub fn render_frame_gl(
         }) = compositor.frame_for(tab_id)
         {
             for tile in tiles.iter() {
-                // anchored_tile_pos handles scroll / fixed / sticky uniformly (in CSS px);
-                // scale the result to physical pixels for the GL surface.
-                let (vx, vy) = anchored_tile_pos(
-                    tile.page_x as f64,
-                    tile.page_y as f64,
-                    scroll_x as f64,
-                    scroll_y as f64,
+                // The tile's place in the pixels it was drawn at - scroll, fixed and sticky
+                // alike - rounded as its own edges were, so neighbours meet at any scale.
+                let (px, py) = tile_screen_pos(
+                    f64::from(tile.page_x),
+                    f64::from(tile.page_y),
+                    f64::from(scroll_x),
+                    f64::from(scroll_y),
                     tile.anchor,
+                    scale,
                 );
-                let px = (vx * dpr as f64).round() as i32;
-                let py = (vy * dpr as f64).round() as i32;
+                let (px, py) = (px as i32, py as i32);
                 let tw = tile.width as i32;
                 let th = tile.height as i32;
 

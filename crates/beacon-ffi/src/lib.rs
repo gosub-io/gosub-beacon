@@ -2437,13 +2437,17 @@ pub unsafe extern "C" fn beacon_acquire_frame(browser: *mut BeaconBrowser, tab: 
         return false;
     };
 
-    let (width, height, dpr) = match &handle {
+    let (width, height, scale) = match &handle {
         ExternalHandle::TileCache {
-            dpr,
+            scale,
             viewport_width,
             viewport_height,
             ..
-        } => ((viewport_width * dpr) as usize, (viewport_height * dpr) as usize, *dpr),
+        } => (
+            (f64::from(*viewport_width) * scale).round() as usize,
+            (f64::from(*viewport_height) * scale).round() as usize,
+            *scale,
+        ),
         #[cfg(target_os = "macos")]
         ExternalHandle::WgpuTextureId { id, .. } => match b.gpu.read_back(*id) {
             Some((pixels, w, h)) => {
@@ -2483,7 +2487,7 @@ pub unsafe extern "C" fn beacon_acquire_frame(browser: *mut BeaconBrowser, tab: 
     let mut argb = vec![0xFFFF_FFFFu32; width * height];
     composite_tiles(
         &tiles,
-        dpr,
+        scale,
         (scroll_x, scroll_y),
         &mut TileTarget {
             buf: &mut argb,
@@ -2511,7 +2515,9 @@ pub unsafe extern "C" fn beacon_acquire_frame(browser: *mut BeaconBrowser, tab: 
                 width: width as u32,
                 height: height as u32,
                 stride: (width * 4) as u32,
-                dpr,
+                // These tabs are never told a scale of their own (`apply_viewport` sets the
+                // process-wide ratio), so theirs is that whole number.
+                dpr: scale.round().max(1.0) as u32,
             },
         );
     }

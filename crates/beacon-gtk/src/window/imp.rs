@@ -3862,15 +3862,6 @@ impl BrowserWindow {
             self.set_page_title(tab.title());
         }
         drop(manager);
-        // The raster DPR is a process-wide atomic: re-store it for this tab's zoom.
-        {
-            let zoom_level = self.tab_zoom.borrow().get(&tab_id).map(|z| z.get()).unwrap_or(1.0);
-            if let Some(area) = self.render_areas.borrow().get(&tab_id) {
-                use gosub_render_pipeline::render::DEVICE_PIXEL_RATIO;
-                let raster_dpr = ((crate::render::render_dpr(area) as f64 * zoom_level).ceil() as u32).clamp(1, 4);
-                DEVICE_PIXEL_RATIO.store(raster_dpr, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
         self.scroll_active_chip_into_view();
         self.searchbar.set_progress_fraction(0.0);
         self.update_nav_buttons();
@@ -4520,7 +4511,7 @@ impl BrowserWindow {
         self.set_zoom(tab_id, Self::ZOOM_LEVELS[next]);
     }
 
-    /// Apply `zoom` to the tab: re-store the raster DPR, resend the (shrunken) CSS
+    /// Apply `zoom` to the tab: tell it the scale it is now shown at, resend the (shrunken) CSS
     /// viewport, and repaint. The GL composite corrects stale tiles in the meantime.
     pub(crate) fn set_zoom(&self, tab_id: TabId, zoom_level: f64) {
         let zoom_level = zoom_level.clamp(0.25, 5.0);
@@ -4540,10 +4531,7 @@ impl BrowserWindow {
         };
         let (Some(area), Some(handle)) = (area, handle) else { return };
 
-        use gosub_render_pipeline::render::DEVICE_PIXEL_RATIO;
         let scale = crate::render::render_dpr(&area) as f64;
-        let raster_dpr = ((scale * zoom_level).ceil() as u32).clamp(1, 4);
-        DEVICE_PIXEL_RATIO.store(raster_dpr, std::sync::atomic::Ordering::Relaxed);
         let eff = scale * zoom_level;
         let (vw, vh) = (
             (area.width() as f64 * scale / eff) as u32,
@@ -4551,6 +4539,7 @@ impl BrowserWindow {
         );
         area.queue_render();
         runtime().spawn(async move {
+            let _ = handle.send(EngineTabCommand::SetDisplayScale { scale: eff as f32 }).await;
             let _ = handle
                 .send(EngineTabCommand::SetViewport {
                     x: 0,
@@ -5467,29 +5456,30 @@ impl BrowserWindow {
         });
 
         if let Some(handle) = tab.tab_handle() {
-            // Resize -> tell the engine the new viewport. The DPR must be stored
-            // before the viewport lands so the rasterizer renders at physical
-            // resolution — otherwise HiDPI/fractional-scale displays get a 1x
-            // buffer upscaled by the compositor (blurry text).
+            // Resize -> tell the engine the new viewport, and the scale the tab is shown at
+            // first, so the tiles for the new size are drawn at the GLArea's own resolution -
+            // otherwise HiDPI/fractional-scale displays get a 1x buffer upscaled by the
+            // compositor (blurry text).
             let resize_handle = handle.clone();
             let resize_zoom = zoom.clone();
             let resize_last_viewport = self.last_viewport.clone();
             let resize_window = self.obj().downgrade();
             let resize_tab_id = tab.id();
             area.connect_resize(move |area, w, h| {
-                use gosub_render_pipeline::render::DEVICE_PIXEL_RATIO;
                 // The page reflows under the bubble: it would point at where the control was.
                 if let Some(window) = resize_window.upgrade() {
                     window.imp().hide_invalid(Some(resize_tab_id));
                 }
                 let z = resize_zoom.get();
-                // Rasterize at ceil(display scale × zoom) so zoomed-in pages stay sharp;
-                // capped because tile memory grows with its square.
-                let raster_dpr = ((crate::render::render_dpr(area) as f64 * z).ceil() as u32).clamp(1, 4);
-                DEVICE_PIXEL_RATIO.store(raster_dpr, std::sync::atomic::Ordering::Relaxed);
+                // The tab draws its tiles at the GLArea's pixels per CSS px, zoom included, so a
+                // zoomed page is drawn at the size it is shown, not stretched (the engine holds
+                // it to 0.25..4).
+                let display = crate::render::render_dpr(area);
+                let eff = f64::from(display) * z;
+                // The scale of a tab not told its own yet: one that has not been shown.
+                gosub_render_pipeline::render::DEVICE_PIXEL_RATIO.store(display, std::sync::atomic::Ordering::Relaxed);
                 // GtkGLArea's resize reports PHYSICAL pixels; the engine lays out in CSS
                 // px, which shrink as the zoom grows.
-                let eff = crate::render::render_dpr(area) as f64 * z;
                 let (vw, vh) = ((w as f64 / eff) as u32, (h as f64 / eff) as u32);
                 if vw == 0 || vh == 0 {
                     return;
@@ -5499,6 +5489,7 @@ impl BrowserWindow {
                 resize_last_viewport.set(Some((vw, vh)));
                 let handle = resize_handle.clone();
                 runtime().spawn(async move {
+                    let _ = handle.send(EngineTabCommand::SetDisplayScale { scale: eff as f32 }).await;
                     let _ = handle
                         .send(EngineTabCommand::SetViewport {
                             x: 0,
