@@ -89,9 +89,15 @@ impl SearchEngine {
         &self.name
     }
 
-    /// The results page for `words`.
+    /// The results page for `words`. In the query they are form encoded, a space as `+`;
+    /// in the path or the fragment a `+` is a plus, so there a space is `%20`.
     pub fn url_for(&self, words: &str) -> anyhow::Result<Url> {
         let terms: String = url::form_urlencoded::byte_serialize(words.as_bytes()).collect();
+        let at = self.template.find(TERMS).unwrap_or(0);
+        let in_query =
+            self.template.find('?').is_some_and(|query| query < at) && self.template.find('#').is_none_or(|fragment| at < fragment);
+        // Form encoding writes a `+` of the words as `%2B`, so every `+` here is a space.
+        let terms = if in_query { terms } else { terms.replace('+', "%20") };
         Ok(Url::parse(&self.template.replace(TERMS, &terms))?)
     }
 }
@@ -109,6 +115,31 @@ pub fn enter_action(input: &str, address: &Address, engine: &SearchEngine) -> (S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A custom template can take the words in its path or fragment, where `+` is a plus.
+    #[test]
+    fn words_are_encoded_for_where_they_go() {
+        let url = |template: &str| {
+            SearchEngine::custom(template)
+                .expect("a usable template")
+                .url_for("rust lang+c")
+                .expect("a url")
+                .to_string()
+        };
+        assert_eq!(url("https://example.com/?q={searchTerms}"), "https://example.com/?q=rust+lang%2Bc");
+        assert_eq!(
+            url("https://example.com/search/{searchTerms}"),
+            "https://example.com/search/rust%20lang%2Bc"
+        );
+        assert_eq!(
+            url("https://example.com/#q={searchTerms}"),
+            "https://example.com/#q=rust%20lang%2Bc"
+        );
+        assert_eq!(
+            url("https://example.com/s/{searchTerms}?lang=en"),
+            "https://example.com/s/rust%20lang%2Bc?lang=en"
+        );
+    }
 
     #[test]
     fn enter_says_where_it_goes() {
