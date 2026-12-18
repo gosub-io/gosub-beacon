@@ -572,3 +572,12 @@ window.private-window menubar.header-menubar > item {
 .data-table .history-off-path {
     opacity: 0.6;
 }
+
+/* A pane of a split window; the focused one is the one the address bar speaks for. */
+.pane {
+    border: 2px solid transparent;
+}
+
+.pane.focused {
+    border-color: @accent_color;
+}

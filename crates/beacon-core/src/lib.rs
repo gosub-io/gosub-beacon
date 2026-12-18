@@ -23,6 +23,7 @@ pub mod locale;
 pub mod not_found_page;
 pub mod origins;
 pub mod page_report;
+pub mod pane;
 pub mod paths;
 pub mod platform;
 pub mod processes;

@@ -243,6 +243,28 @@ impl BrowserWindow {
         });
         app.add_action(&close_tab_action);
 
+        // Panes: split the content area, tmux style.
+        type PaneAction = (&'static str, fn(&imp::BrowserWindow));
+        let pane_actions: [PaneAction; 6] = [
+            ("split-pane-right", |w| w.split_pane(beacon_core::pane::Split::Horizontal)),
+            ("split-pane-down", |w| w.split_pane(beacon_core::pane::Split::Vertical)),
+            ("close-pane", |w| w.close_pane()),
+            ("zoom-pane", |w| w.toggle_pane_zoom()),
+            ("focus-pane-next", |w| w.focus_pane(1)),
+            ("focus-pane-prev", |w| w.focus_pane(-1)),
+        ];
+        for (name, run) in pane_actions {
+            let action = SimpleAction::new(name, None);
+            action.connect_activate({
+                let app = app.clone();
+                move |_, _| {
+                    let Some(window) = BrowserWindow::action_target(&app) else { return };
+                    run(window.imp());
+                }
+            });
+            app.add_action(&action);
+        }
+
         // Reopen the most recently closed tab (Ctrl+Shift+T).
         let reopen_action = SimpleAction::new("reopen-closed-tab", None);
         reopen_action.connect_activate({
