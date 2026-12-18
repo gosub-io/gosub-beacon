@@ -40,19 +40,18 @@ impl BrowserWindow {
 
     /// Split the focused pane; a new tab opens in the new half, which takes focus.
     pub(crate) fn split_pane(&self, split: Split) {
-        {
-            let mut panes = self.panes.borrow_mut();
+        let active = self.active_tab_id();
+        self.change_panes(|panes| {
             if !panes.is_split() {
                 // The one pane shows the active tab; the model only learns that now.
-                if let Some(active) = self.active_tab_id() {
+                if let Some(active) = active {
                     let focused = panes.focused();
                     panes.show(focused, active);
                 }
             }
             let focused = panes.focused();
             panes.split(focused, split);
-        }
-        self.rebuild_panes();
+        });
         let sender = self.sender.clone();
         runtime().spawn(async move {
             let _ = sender.send(super::Message::OpenTabForeground("gosub://home".into(), None)).await;
@@ -61,17 +60,14 @@ impl BrowserWindow {
 
     /// Close the focused pane. Its tab stays open, parked, like a tab in the background.
     pub(crate) fn close_pane(&self) {
-        let (hidden, next) = {
-            let mut panes = self.panes.borrow_mut();
+        self.change_panes(|panes| {
             let focused = panes.focused();
-            let hidden = panes.close(focused);
-            let next = panes.tab_in(panes.focused());
-            (hidden, next)
+            panes.close(focused);
+        });
+        let next = {
+            let panes = self.panes.borrow();
+            panes.tab_in(panes.focused())
         };
-        if let Some(tab) = hidden {
-            self.send_drawing(tab, false);
-        }
-        self.rebuild_panes();
         if let Some(next) = next {
             self.activate_tab(next);
         }
@@ -84,14 +80,12 @@ impl BrowserWindow {
     }
 
     fn focus_pane_id(&self, pane: PaneId) {
-        let tab = {
-            let mut panes = self.panes.borrow_mut();
-            if panes.focused() == pane {
-                return;
-            }
-            panes.focus(pane);
-            panes.tab_in(pane)
-        };
+        if self.panes.borrow().focused() == pane {
+            return;
+        }
+        // Moving the focus undoes a zoom, which brings the other panes back.
+        self.change_panes(|panes| panes.focus(pane));
+        let tab = self.panes.borrow().tab_in(pane);
         match tab {
             Some(tab) => self.activate_tab(tab),
             None => self.mark_focused_slot(),
@@ -111,17 +105,25 @@ impl BrowserWindow {
     /// other is shown in the focused pane. Tabs that leave the screen stop drawing and those
     /// that come on start.
     pub(super) fn show_in_panes(&self, tab_id: TabId) {
-        let before = self.panes.borrow().visible_tabs();
-        {
-            let mut panes = self.panes.borrow_mut();
-            match panes.pane_of(tab_id) {
-                Some(pane) => panes.focus(pane),
-                None => {
-                    let focused = panes.focused();
-                    panes.show(focused, tab_id);
-                }
+        self.change_panes(|panes| match panes.pane_of(tab_id) {
+            Some(pane) => panes.focus(pane),
+            None => {
+                let focused = panes.focused();
+                panes.show(focused, tab_id);
             }
-        }
+        });
+    }
+
+    /// Zoom the focused pane to fill the window, or put it back among the others.
+    pub(crate) fn toggle_pane_zoom(&self) {
+        self.change_panes(|panes| panes.toggle_zoom());
+    }
+
+    /// Change the layout, then make the widgets match it. Tabs that left the screen stop
+    /// drawing and those that came on start.
+    fn change_panes(&self, change: impl FnOnce(&mut beacon_core::pane::PaneLayout)) {
+        let before = self.panes.borrow().visible_tabs();
+        change(&mut self.panes.borrow_mut());
         let after = self.panes.borrow().visible_tabs();
         self.rebuild_panes();
         for tab in before.iter().filter(|t| !after.contains(t)) {
@@ -149,12 +151,12 @@ impl BrowserWindow {
             self.panes.borrow_mut().forget_tab(tab_id);
             return;
         }
-        let pane = self.panes.borrow_mut().forget_tab(tab_id);
-        if let Some(pane) = pane {
-            self.panes.borrow_mut().close(pane);
-        }
+        self.change_panes(|panes| {
+            if let Some(pane) = panes.forget_tab(tab_id) {
+                panes.close(pane);
+            }
+        });
         self.swallow_activate.set(true);
-        self.rebuild_panes();
     }
 
     /// Every tab closed: back to one empty pane.
@@ -225,7 +227,12 @@ impl BrowserWindow {
                 }
             }
         }
-        let root = self.build_pane_widget(panes.root());
+        // Zoomed, the focused pane is all there is; the others wait in their slots.
+        let root = if panes.is_zoomed() {
+            self.slot_for(panes.focused()).upcast()
+        } else {
+            self.build_pane_widget(panes.root())
+        };
         self.pane_host.append(&root);
         self.content_stack.set_visible(false);
         self.pane_host.set_visible(true);

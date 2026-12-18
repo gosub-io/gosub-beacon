@@ -4,6 +4,9 @@
 //! a leaf is a pane. A tab is shown in at most one pane at a time, and the focused pane is the
 //! one the address bar, the navigation buttons and the tab strip speak for.
 //!
+//! The focused pane can be zoomed to fill the window, the others hidden behind it until the
+//! zoom is undone. As in tmux, anything that changes the layout or moves the focus undoes it.
+//!
 //! This is the model only; the frontend builds its widgets from [`PaneLayout::root`].
 
 use crate::tab::TabId;
@@ -97,6 +100,8 @@ pub struct PaneLayout {
     focused: PaneId,
     tabs: HashMap<PaneId, TabId>,
     next_id: u32,
+    /// The focused pane fills the window.
+    zoomed: bool,
 }
 
 impl Default for PaneLayout {
@@ -114,6 +119,7 @@ impl PaneLayout {
             focused: first,
             tabs: HashMap::new(),
             next_id: 1,
+            zoomed: false,
         }
     }
 
@@ -124,6 +130,16 @@ impl PaneLayout {
     /// Whether the window shows more than one pane.
     pub fn is_split(&self) -> bool {
         matches!(self.root, PaneNode::Split { .. })
+    }
+
+    /// Whether the focused pane is zoomed to fill the window.
+    pub fn is_zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// Zoom the focused pane, or undo the zoom. A window of one pane has nothing to zoom.
+    pub fn toggle_zoom(&mut self) {
+        self.zoomed = !self.zoomed && self.is_split();
     }
 
     /// Every pane, left to right and top to bottom.
@@ -138,9 +154,11 @@ impl PaneLayout {
     }
 
     /// Focus `pane`. Ignored for a pane that is not in the layout.
+    /// Moving the focus elsewhere undoes a zoom.
     pub fn focus(&mut self, pane: PaneId) {
-        if self.root.contains(pane) {
+        if self.root.contains(pane) && pane != self.focused {
             self.focused = pane;
+            self.zoomed = false;
         }
     }
 
@@ -160,6 +178,7 @@ impl PaneLayout {
         }
         self.next_id += 1;
         self.focused = new;
+        self.zoomed = false;
         Some(new)
     }
 
@@ -170,6 +189,7 @@ impl PaneLayout {
             return None;
         }
         let next = self.root.remove_leaf(pane);
+        self.zoomed = false;
         if self.focused == pane {
             if let Some(next) = next {
                 self.focused = next;
@@ -205,9 +225,18 @@ impl PaneLayout {
         Some(pane)
     }
 
+    /// Every pane on screen: all of them, or the zoomed one.
+    pub fn visible_panes(&self) -> Vec<PaneId> {
+        if self.zoomed {
+            vec![self.focused]
+        } else {
+            self.panes()
+        }
+    }
+
     /// Every tab on screen.
     pub fn visible_tabs(&self) -> Vec<TabId> {
-        self.panes().into_iter().filter_map(|p| self.tab_in(p)).collect()
+        self.visible_panes().into_iter().filter_map(|p| self.tab_in(p)).collect()
     }
 }
 
@@ -332,6 +361,55 @@ mod tests {
         assert_eq!(layout.forget_tab(tab), Some(first));
         assert_eq!(layout.tab_in(first), None);
         assert_eq!(layout.forget_tab(tab), None);
+    }
+
+    #[test]
+    fn a_zoomed_pane_is_the_only_one_on_screen() {
+        let mut layout = PaneLayout::new();
+        let first = layout.focused();
+        let second = layout.split(first, Split::Horizontal).unwrap();
+        let (a, b) = (TabId::new(), TabId::new());
+        layout.show(first, a);
+        layout.show(second, b);
+
+        layout.toggle_zoom();
+        assert!(layout.is_zoomed());
+        assert_eq!(layout.visible_panes(), vec![second]);
+        assert_eq!(layout.visible_tabs(), vec![b]);
+        // The layout itself is kept, to come back to.
+        assert_eq!(layout.panes(), vec![first, second]);
+
+        layout.toggle_zoom();
+        assert!(!layout.is_zoomed());
+        assert_eq!(layout.visible_tabs(), vec![a, b]);
+    }
+
+    #[test]
+    fn one_pane_cannot_be_zoomed() {
+        let mut layout = PaneLayout::new();
+        layout.toggle_zoom();
+        assert!(!layout.is_zoomed());
+    }
+
+    #[test]
+    fn splitting_closing_or_moving_the_focus_undoes_a_zoom() {
+        let mut layout = PaneLayout::new();
+        let first = layout.focused();
+        let second = layout.split(first, Split::Horizontal).unwrap();
+
+        layout.toggle_zoom();
+        layout.focus(second);
+        assert!(layout.is_zoomed(), "focusing the zoomed pane itself keeps the zoom");
+        layout.focus(first);
+        assert!(!layout.is_zoomed());
+
+        layout.toggle_zoom();
+        let third = layout.split(first, Split::Vertical).unwrap();
+        assert!(!layout.is_zoomed());
+
+        layout.toggle_zoom();
+        layout.close(third);
+        assert!(!layout.is_zoomed());
     }
 
     #[test]

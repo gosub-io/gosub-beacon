@@ -114,6 +114,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
         subtitle: None,
     },
     Shortcut {
+        action: "app.zoom-pane",
+        title: "Zoom pane",
+        group: "Panes",
+        accels: "<Primary><Alt>Z",
+        scope: Scope::Window,
+        subtitle: Some("Again to put it back"),
+    },
+    Shortcut {
         action: "app.focus-pane-next",
         title: "Next pane",
         group: "Panes",

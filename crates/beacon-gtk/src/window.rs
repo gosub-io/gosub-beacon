@@ -245,10 +245,11 @@ impl BrowserWindow {
 
         // Panes: split the content area, tmux style.
         type PaneAction = (&'static str, fn(&imp::BrowserWindow));
-        let pane_actions: [PaneAction; 5] = [
+        let pane_actions: [PaneAction; 6] = [
             ("split-pane-right", |w| w.split_pane(beacon_core::pane::Split::Horizontal)),
             ("split-pane-down", |w| w.split_pane(beacon_core::pane::Split::Vertical)),
             ("close-pane", |w| w.close_pane()),
+            ("zoom-pane", |w| w.toggle_pane_zoom()),
             ("focus-pane-next", |w| w.focus_pane(1)),
             ("focus-pane-prev", |w| w.focus_pane(-1)),
         ];
