@@ -849,19 +849,19 @@ impl BeaconApp {
         match handle {
             ExternalHandle::TileCache {
                 tiles,
-                dpr,
+                scale,
                 viewport_width,
                 viewport_height,
                 page_height,
                 ..
             } => {
                 log::debug!(
-                    "frame: TileCache {} tile(s) {viewport_width}x{viewport_height} dpr={dpr} page_height={page_height}",
+                    "frame: TileCache {} tile(s) {viewport_width}x{viewport_height} scale={scale} page_height={page_height}",
                     tiles.len()
                 );
                 view.page_height = page_height;
-                let w = (viewport_width * dpr) as usize;
-                let h = (viewport_height * dpr) as usize;
+                let w = (f64::from(viewport_width) * scale).round() as usize;
+                let h = (f64::from(viewport_height) * scale).round() as usize;
                 if w == 0 || h == 0 {
                     return;
                 }
@@ -871,7 +871,7 @@ impl BeaconApp {
                 let mut buf = vec![0xFFFF_FFFFu32; w * h];
                 composite_tiles(
                     &tiles,
-                    dpr,
+                    scale,
                     (view.scroll_x, view.scroll_y),
                     &mut TileTarget {
                         buf: &mut buf,
