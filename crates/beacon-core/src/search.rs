@@ -46,7 +46,8 @@ impl SearchEngine {
     pub fn for_search(settings: &gosub_engine::Config) -> Self {
         let custom_url = settings.get_string(CUSTOM_URL_KEY);
         if settings.get_string(ENGINE_KEY) == CUSTOM && Self::custom(&custom_url).is_none() {
-            log::warn!("{CUSTOM_URL_KEY} {custom_url:?} is no http(s) URL with {TERMS}; searching with the default");
+            // Not the template itself: it can hold a key or token of the user's.
+            log::warn!("{CUSTOM_URL_KEY} is no http(s) URL with {TERMS}; searching with the default");
         }
         Self::from_settings(settings)
     }
