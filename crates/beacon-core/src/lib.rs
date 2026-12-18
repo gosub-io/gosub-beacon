@@ -26,6 +26,7 @@ pub mod page_report;
 pub mod paths;
 pub mod platform;
 pub mod processes;
+pub mod search;
 pub mod session;
 pub mod settings;
 #[cfg(test)]

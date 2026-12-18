@@ -345,6 +345,9 @@ label.completion-url {
     font-size: 12px;
     opacity: 0.6;
 }
+box.completion-enter label.completion-title {
+    font-weight: bold;
+}
 
 /* Crashed-tab page. */
 box.crashed-page label.crashed-title {

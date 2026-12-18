@@ -194,6 +194,10 @@ internal sealed class BeaconBrowser : IDisposable
     // ── navigation ─────────────────────────────────────────────────────────────
 
     public void Navigate(ulong tab, string url) => BeaconNative.Navigate(Handle, tab, url);
+
+    /// <summary>What to load for text typed into the address bar: a search for words, the
+    /// address otherwise. Not for bookmarks or links.</summary>
+    public string? ResolveTyped(string text) => BeaconStrings.Take(BeaconNative.ResolveTyped(Handle, text));
     public void Back() => BeaconNative.Back(Handle);
     public void Forward() => BeaconNative.Forward(Handle);
     public void Reload(bool ignoreCache = false) => BeaconNative.Reload(Handle, ignoreCache);

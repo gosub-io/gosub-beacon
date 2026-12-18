@@ -128,6 +128,12 @@ final class Browser {
         url.withCString { beacon_navigate(handle, tab, $0) }
     }
 
+    /// What to load for `text` typed into the address bar: a search for words, the address
+    /// otherwise. Not for bookmarks or links.
+    func resolveTyped(_ text: String) -> String {
+        text.withCString { takeString(beacon_resolve_typed(handle, $0)) }
+    }
+
     func back() { beacon_back(handle) }
     func forward() { beacon_forward(handle) }
     func reload(ignoringCache: Bool = false) { beacon_reload(handle, ignoringCache) }

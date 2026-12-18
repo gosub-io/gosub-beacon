@@ -257,6 +257,8 @@ pub struct BrowserWindow {
     downloads_list: RefCell<Option<gtk4::ListBox>>,
     /// URL-bar completion popover and its list (built in `constructed`).
     completion: RefCell<Option<(Popover, gtk4::ListBox)>>,
+    /// Set while the shell itself writes the address bar, so that is not taken for typing.
+    writing_address: Cell<bool>,
     /// Per-tab page zoom, shared with each render area's input/draw closures.
     tab_zoom: RefCell<HashMap<TabId, Rc<Cell<f64>>>>,
     /// Whether this is a private-browsing window (ephemeral engine, no history recording).
@@ -399,6 +401,7 @@ impl Default for BrowserWindow {
             cycle_timer: RefCell::new(None),
             downloads_list: RefCell::new(None),
             completion: RefCell::new(None),
+            writing_address: Cell::new(false),
             tab_zoom: RefCell::new(HashMap::new()),
             private: Cell::new(false),
             startup_urls: RefCell::new(Some(Vec::new())),
@@ -543,7 +546,8 @@ impl BrowserWindow {
 
     /// Home button: send the active tab to the configured homepage. Goes through
     /// `Message::LoadUrl`, the same path the address bar uses, so scheme inference and
-    /// internal-page routing behave identically to typing the URL.
+    /// internal-page routing behave as for a typed address. The homepage is an address,
+    /// never a search.
     #[template_callback]
     fn handle_home_clicked(&self, _btn: &Button) {
         let Some(tab_id) = self.active_tab_id() else {
@@ -648,10 +652,19 @@ impl BrowserWindow {
         self.send_reload(tab_id, handle, true);
     }
 
+    /// What to load for `typed`, text typed into the address bar: the search engine's
+    /// results, or the address.
+    fn resolve_typed(&self, typed: &str) -> String {
+        match self.engine.try_borrow().ok().as_ref().and_then(|eng| eng.as_ref()) {
+            Some(eng) => eng.resolve_typed(typed),
+            None => typed.to_string(),
+        }
+    }
+
     /// Fetch the source again if `url` is a `view-source:`/`raw:` address. False when it is
     /// not one.
     fn reload_view_source(&self, tab_id: TabId, url: &url::Url, ignore_cache: bool) -> bool {
-        let Ok((mode, inner)) = GosubAddressParser::parse(url.as_str()) else {
+        let Ok((mode, inner)) = GosubAddressParser::parse_address(url.as_str()) else {
             return false;
         };
         let Some(raw) = source_mode(&mode) else {
@@ -688,7 +701,7 @@ impl BrowserWindow {
             return;
         };
         self.log(format!("Visiting the URL {}", entry.text().as_str()).as_str());
-        let url_str = entry.text().to_string();
+        let url_str = self.resolve_typed(entry.text().as_str());
         // Keys go to the page once the address is entered, as in other browsers, so typing
         // reaches a field the page autofocuses.
         if let Some(area) = self.render_areas.borrow().get(&tab_id) {
@@ -4430,7 +4443,7 @@ impl BrowserWindow {
     /// pages. `None` empties the bar for typing.
     fn show_address(&self, url: Option<&url::Url>) {
         use gosub_engine::net::protocols::{transport, Transport};
-        self.searchbar.set_text(url.map_or("", |u| u.as_str()));
+        self.write_address(url.map_or("", |u| u.as_str()));
         let (icon, tooltip) = match url.and_then(transport) {
             Some(Transport::Encrypted) => (Some("channel-secure-symbolic"), Some("Secure connection")),
             Some(Transport::Cleartext) => (Some("channel-insecure-symbolic"), Some("Not secure")),
@@ -4440,13 +4453,20 @@ impl BrowserWindow {
         self.searchbar.set_icon_tooltip_text(gtk4::EntryIconPosition::Primary, tooltip);
     }
 
+    /// Put `text` in the address bar without completing it.
+    fn write_address(&self, text: &str) {
+        self.writing_address.set(true);
+        self.searchbar.set_text(text);
+        self.writing_address.set(false);
+    }
+
     /// The address bar for `tab`: what was typed while it shows the error page for an
     /// address that does not parse, its URL otherwise.
     fn show_tab_address(&self, tab: &GosubTab) {
         match tab.typed_address() {
             Some(typed) => {
                 self.show_address(None);
-                self.searchbar.set_text(typed);
+                self.write_address(typed);
             }
             None => self.show_address(Some(tab.url())),
         }
@@ -4635,9 +4655,11 @@ impl BrowserWindow {
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
             .max_content_height(320)
-            .min_content_width(500)
             .child(&list)
             .build();
+        // `min_content_width` does nothing without a horizontal scrollbar; the rows' labels
+        // ellipsize, so without a width the popover shrinks to the ellipses.
+        scroller.set_size_request(500, -1);
         let popover = Popover::builder().child(&scroller).autohide(false).has_arrow(false).build();
         popover.set_parent(&*self.searchbar);
         *self.completion.borrow_mut() = Some((popover, list));
@@ -4645,8 +4667,14 @@ impl BrowserWindow {
         let window = self.obj().clone();
         self.searchbar.connect_changed(move |entry| {
             let imp = window.imp();
-            // Only complete while the user is typing, not on programmatic updates.
-            if !entry.has_focus() {
+            // Only complete while the user is typing, not on programmatic updates. The entry
+            // hands its focus to the text widget inside it, so ask whether the focus is in it.
+            let typing = !imp.writing_address.get()
+                && entry
+                    .root()
+                    .and_then(|root| root.focus())
+                    .is_some_and(|focus| focus.is_ancestor(entry));
+            if !typing {
                 imp.hide_completion();
                 return;
             }
@@ -4667,21 +4695,58 @@ impl BrowserWindow {
     }
 
     /// Populate and show the completion popover for `query`, or hide it when nothing matches.
+    /// The first row says what Enter does with `query`: search for it, or visit it.
     fn show_completion(&self, query: &str) {
         let query = query.trim();
+        let action = self.engine.try_borrow().ok().and_then(|eng| {
+            let eng = eng.as_ref()?;
+            let address = eng.classify_address(query).ok()?;
+            let engine = beacon_core::search::SearchEngine::from_settings(eng.settings());
+            Some(beacon_core::search::enter_action(query, &address, &engine))
+        });
         let hits = match self.places() {
             Some(places) if query.len() >= 2 => places.query_visited(query, 8),
             _ => Vec::new(),
         };
         let completion = self.completion.borrow();
         let Some((popover, list)) = completion.as_ref() else { return };
-        if hits.is_empty() {
+        if action.is_none() && hits.is_empty() {
             popover.popdown();
             return;
         }
 
         while let Some(row) = list.first_child() {
             list.remove(&row);
+        }
+        if let Some((text, what)) = action {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.add_css_class("completion-row");
+            row.add_css_class("completion-enter");
+            let title = gtk4::Label::new(Some(&text));
+            title.set_halign(gtk4::Align::Start);
+            title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            title.add_css_class("completion-title");
+            let what_label = gtk4::Label::new(Some(&what));
+            what_label.set_halign(gtk4::Align::Start);
+            what_label.set_hexpand(true);
+            what_label.add_css_class("completion-url");
+            row.append(&title);
+            row.append(&what_label);
+
+            // The same as Enter: the typed text goes through the same decision again.
+            let click = gtk4::GestureClick::new();
+            let window = self.obj().clone();
+            let typed = query.to_string();
+            click.connect_released(move |_, _, _, _| {
+                let imp = window.imp();
+                imp.hide_completion();
+                if let Some(tab_id) = imp.active_tab_id() {
+                    let url = imp.resolve_typed(&typed);
+                    let _ = imp.get_sender().send_blocking(Message::LoadUrl(tab_id, url));
+                }
+            });
+            row.add_controller(click);
+            list.append(&row);
         }
         for hit in hits {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -4704,7 +4769,7 @@ impl BrowserWindow {
             click.connect_released(move |_, _, _, _| {
                 let imp = window.imp();
                 imp.hide_completion();
-                imp.searchbar.set_text(&url);
+                imp.write_address(&url);
                 if let Some(tab_id) = imp.active_tab_id() {
                     let _ = imp.get_sender().send_blocking(Message::LoadUrl(tab_id, url.clone()));
                 }
@@ -4713,6 +4778,8 @@ impl BrowserWindow {
             list.append(&row);
         }
         popover.popup();
+        // An open popover keeps its size; this fits it to the rows it has now.
+        popover.present();
     }
 
     /// Build the downloads popover once (a list inside a scroller on the toolbar button).
@@ -5122,7 +5189,7 @@ impl BrowserWindow {
             Message::LoadUrl(tab_id, url_str) => {
                 self.log(format!("Loading URL: {}", url_str).as_str());
 
-                let (view_mode, url) = match GosubAddressParser::parse(url_str.as_str()) {
+                let (view_mode, url) = match GosubAddressParser::parse_address(&url_str) {
                     Ok(parsed) => parsed,
                     Err(e) => {
                         self.log("Cannot parse URL");
@@ -5261,7 +5328,7 @@ impl BrowserWindow {
         title: Option<&str>,
         history: Option<gosub_engine::tab::History>,
     ) -> Option<TabId> {
-        let Ok((render_mode, url)) = GosubAddressParser::parse(url_str) else {
+        let Ok((render_mode, url)) = GosubAddressParser::parse_address(url_str) else {
             self.log("Cannot parse URL");
             return None;
         };

@@ -27,6 +27,7 @@ dirs.workspace = true
 jiff.workspace = true
 lazy_static.workspace = true
 log.workspace = true
+psl.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
 tokio.workspace = true

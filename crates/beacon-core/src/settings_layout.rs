@@ -26,6 +26,7 @@ pub const LAYOUT: &[GroupSpec] = &[
         rows: &[
             &["useragent.general.homepage", "useragent.general.default_page"],
             &["useragent.general.beacon_pages"],
+            &["useragent.search.engine", "useragent.search.custom_url"],
             &[
                 "useragent.tab.default_title",
                 "useragent.tab.max_opened",

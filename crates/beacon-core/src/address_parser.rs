@@ -83,13 +83,119 @@ lazy_static! {
 /// Default scheme to add when none is present
 const DEFAULT_SCHEME: &str = "https://";
 
+/// Schemes that are an address even without `//` after them: the URL standard's special
+/// schemes (`https:example.com` is `https://example.com/`) and those never followed by `//`.
+/// Any other `word:rest` is read as a host and port (`localhost:8080`) or as words
+/// (`define:rust`), never as a scheme.
+const BARE_SCHEMES: &[&str] = &[
+    "about", "blob", "data", "file", "ftp", "gosub", "http", "https", "mailto", "news", "sms", "tel", "ws", "wss",
+];
+
+/// Special-use top-level names (RFC 6761, RFC 6762, ICANN's `.internal`) that the public
+/// suffix list leaves out but that name hosts on a local network.
+const SPECIAL_USE_NAMES: &[&str] = &["example", "internal", "local", "localhost", "test"];
+
+/// What the address bar was given: a place to go, or words for the search engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Address {
+    Url(GosubRenderMode, Url),
+    Search(String),
+}
+
 /// Allows to parse a Gosub address (something that you can type on the address bar), and
 /// converts it into a URL and a rendering mode.
 pub struct GosubAddressParser {}
 
 impl GosubAddressParser {
-    /// Parses the given address into a URL and a rendering mode.
-    pub fn parse(address: &str) -> Result<(GosubRenderMode, Url), anyhow::Error> {
+    /// Decides whether `input` is an address or a search, and parses the address.
+    ///
+    /// Nothing is asked of the network: a lookup to find out whether `jira` is a host would
+    /// hand every word typed to the DNS resolver. `visited` stands in for it: the scheme a
+    /// host was visited over before, or `None` for a host never visited.
+    pub fn parse(input: &str, visited: &dyn Fn(&str) -> Option<String>) -> Result<Address, anyhow::Error> {
+        let input = input.trim();
+        if input.is_empty() {
+            return Err(anyhow::anyhow!("Empty address"));
+        }
+
+        // `?words` is a search whatever the words look like.
+        if let Some(query) = input.strip_prefix('?') {
+            let query = query.trim();
+            if query.is_empty() {
+                return Err(anyhow::anyhow!("Empty search"));
+            }
+            return Ok(Address::Search(query.to_string()));
+        }
+
+        // A render mode is only ever asked of an address.
+        if RENDER_MODES.keys().any(|name| input.starts_with(name)) {
+            return Self::parse_address(input).map(|(mode, url)| Address::Url(mode, url));
+        }
+
+        if let Some(url) = Self::file_url_for_path(input) {
+            return Ok(Address::Url(GosubRenderMode::Rendered, url));
+        }
+
+        // Written with a scheme, it is an address, or an error when it does not parse: a URL
+        // with a typo in it must not end up at the search engine.
+        if Self::has_scheme(input) {
+            return Url::parse(input)
+                .map(|url| Address::Url(GosubRenderMode::Rendered, url))
+                .map_err(|e| anyhow::anyhow!("Cannot parse URL: {}", e));
+        }
+
+        // A password is never sent to a search engine: with one, this is an address or an
+        // error.
+        let first = input.split(char::is_whitespace).next().unwrap_or(input);
+        if Self::has_password(first) {
+            return Self::address_over(DEFAULT_SCHEME, input);
+        }
+
+        if input.contains(char::is_whitespace) {
+            // An address whose path, query or fragment has a space in it
+            // (`example.com/My Document.pdf`) is still an address.
+            if first.contains(['/', '?', '#']) {
+                if let Some(url) = Self::host_address(first, visited) {
+                    return Self::address_over(&format!("{}://", url.scheme()), input);
+                }
+            }
+            return Ok(Address::Search(input.to_string()));
+        }
+
+        Ok(match Self::host_address(input, visited) {
+            Some(url) => Address::Url(GosubRenderMode::Rendered, url),
+            None => Address::Search(input.to_string()),
+        })
+    }
+
+    /// `input` behind `scheme` as an address, or an error when that does not parse.
+    fn address_over(scheme: &str, input: &str) -> Result<Address, anyhow::Error> {
+        Url::parse(&format!("{scheme}{input}"))
+            .map(|url| Address::Url(GosubRenderMode::Rendered, url))
+            .map_err(|e| anyhow::anyhow!("Cannot parse URL: {}", e))
+    }
+
+    /// Whether `token` starts with a password (`user:pass@host`, `:pass@host`).
+    fn has_password(token: &str) -> bool {
+        let authority = token.split(['/', '?', '#']).next().unwrap_or(token);
+        authority
+            .rsplit_once('@')
+            .is_some_and(|(userinfo, _)| userinfo.contains(':') && userinfo != ":")
+    }
+
+    /// Whether `input` starts with a scheme: `scheme://`, or one of [`BARE_SCHEMES`] and `:`.
+    fn has_scheme(input: &str) -> bool {
+        let Some((scheme, rest)) = input.split_once(':') else {
+            return false;
+        };
+        let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        valid && (rest.starts_with("//") || BARE_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()))
+    }
+
+    /// Parses `address` as an address only, with an optional render mode in front of it: for
+    /// a URL the shell already holds (a link, a restored tab), which is never a search.
+    pub fn parse_address(address: &str) -> Result<(GosubRenderMode, Url), anyhow::Error> {
         if address.is_empty() {
             return Err(anyhow::anyhow!("Empty address"));
         }
@@ -111,12 +217,64 @@ impl GosubAddressParser {
 
         match Url::parse(address) {
             Ok(url) => Ok((mode, url)),
-            Err(url::ParseError::RelativeUrlWithoutBase) => match Self::parse(&format!("{}{}", DEFAULT_SCHEME, address)) {
+            Err(url::ParseError::RelativeUrlWithoutBase) => match Self::parse_address(&format!("{}{}", DEFAULT_SCHEME, address)) {
                 Ok((_, url)) => Ok((mode, url)),
                 Err(e) => Err(e),
             },
             Err(e) => Err(anyhow::anyhow!("Cannot parse URL: {}", e)),
         }
+    }
+
+    /// `input`, which has no scheme and no whitespace, as an address (`example.com/a`,
+    /// `localhost:8080`, `intranet/`), or `None` when nothing about it says it is one.
+    fn host_address(input: &str, visited: &dyn Fn(&str) -> Option<String>) -> Option<Url> {
+        let url = Url::parse(&format!("{DEFAULT_SCHEME}{input}")).ok()?;
+        let host = url.host_str()?;
+
+        let authority = input.split(['/', '?', '#']).next().unwrap_or(input);
+        let (userinfo, host_and_port) = match authority.rsplit_once('@') {
+            Some((userinfo, rest)) => (Some(userinfo).filter(|u| !u.is_empty()), rest),
+            None => (None, authority),
+        };
+        let has_port = host_and_port
+            .rsplit_once(':')
+            .is_some_and(|(h, port)| !h.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+
+        // A user name in front of the host says it is an address.
+        let is_address =
+            userinfo.is_some() || has_port || input.ends_with('/') || Self::is_ip_literal(host_and_port) || Self::has_known_suffix(host);
+        if is_address {
+            return Some(url);
+        }
+
+        let scheme = visited(host)?;
+        Url::parse(&format!("{scheme}://{input}")).ok()
+    }
+
+    /// Whether `host` is written as an IP address: four dotted numbers, or IPv6 in brackets.
+    /// The URL parser also reads `3.14` as 3.0.0.14; typed, that is a number to look up.
+    fn is_ip_literal(host: &str) -> bool {
+        if host.starts_with('[') {
+            return true;
+        }
+        let parts: Vec<&str> = host.split('.').collect();
+        parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Whether `host` ends in a top-level name: one on the public suffix list (`com`,
+    /// `co.uk`), or a special-use one. `localhost` on its own counts too.
+    fn has_known_suffix(host: &str) -> bool {
+        let host = host.trim_end_matches('.');
+        if host == "localhost" {
+            return true;
+        }
+        let Some((_, last)) = host.rsplit_once('.') else {
+            return false;
+        };
+        SPECIAL_USE_NAMES.contains(&last) || psl::suffix(host.as_bytes()).is_some_and(|suffix| suffix.is_known())
     }
 
     /// Turn an absolute filesystem path (`/...`; on Windows `C:\...` or `\\server\share\...`)
@@ -142,13 +300,24 @@ impl GosubAddressParser {
 mod tests {
     use super::*;
 
+    /// A history with nothing in it.
+    fn never_visited(_host: &str) -> Option<String> {
+        None
+    }
+
+    fn parse(input: &str) -> Address {
+        GosubAddressParser::parse(input, &never_visited).unwrap_or_else(|e| panic!("{input:?}: {e}"))
+    }
+
     macro_rules! address_valid {
         ($($name:ident: $value:expr,)*) => {
             $(
                 #[test]
                 fn $name() {
                     let (address, expected_mode, expected_scheme, expected_host, expected_path) = $value;
-                    let (found_mode, url) = GosubAddressParser::parse(address).expect(&format!("Failed to parse address: {}", address));
+                    let Address::Url(found_mode, url) = parse(address) else {
+                        panic!("{address:?} was taken for a search");
+                    };
                     assert_eq!(
                         found_mode, expected_mode,
                         "Mode mismatch for address: {}. Expected: {:?}, Found: {:?}",
@@ -179,7 +348,6 @@ mod tests {
         test_2: ("example.com", GosubRenderMode::Rendered, "https", "example.com", "/"),
         test_3: ("http://example.com", GosubRenderMode::Rendered, "http", "example.com", "/"),
         test_4: ("http://example", GosubRenderMode::Rendered, "http", "example", "/"),
-        test_5: ("example", GosubRenderMode::Rendered, "https", "example", "/"),
 
         test_11: ("source:https://example.com", GosubRenderMode::Source, "https", "example.com", "/"),
         test_12: ("raw:example.com", GosubRenderMode::RawSource, "https", "example.com", "/"),
@@ -209,5 +377,214 @@ mod tests {
         test_62: ("C:\\Windows", GosubRenderMode::Rendered, "file", "", "/C:/Windows/"),
         test_63: ("\\\\server\\share\\file.html", GosubRenderMode::Rendered, "file", "server", "/share/file.html"),
         test_64: ("source:C:\\no\\such\\file.html", GosubRenderMode::Source, "file", "", "/C:/no/such/file.html"),
+    }
+
+    fn assert_search(input: &str, words: &str) {
+        assert_eq!(parse(input), Address::Search(words.to_string()), "{input:?}");
+    }
+
+    fn assert_url(input: &str, url: &str) {
+        assert_eq!(
+            parse(input),
+            Address::Url(GosubRenderMode::Rendered, Url::parse(url).unwrap()),
+            "{input:?}"
+        );
+    }
+
+    #[test]
+    fn words_with_spaces_are_a_search() {
+        assert_search("rust borrow checker", "rust borrow checker");
+        assert_search("what is rust?", "what is rust?");
+    }
+
+    #[test]
+    fn a_single_word_never_visited_is_a_search() {
+        assert_search("weather", "weather");
+        assert_search("example", "example");
+        assert_search("C++", "C++");
+    }
+
+    #[test]
+    fn a_dotted_word_without_a_known_top_level_name_is_a_search() {
+        assert_search("node.js", "node.js");
+        assert_search("file.txt", "file.txt");
+    }
+
+    #[test]
+    fn a_number_with_a_dot_is_a_search_not_an_ip_address() {
+        assert_search("3.14", "3.14");
+    }
+
+    #[test]
+    fn a_word_and_colon_is_a_search_not_a_scheme() {
+        assert_search("define:rust", "define:rust");
+    }
+
+    #[test]
+    fn a_leading_question_mark_forces_a_search() {
+        assert_search("?example.com", "example.com");
+        assert_search("?  rust  ", "rust");
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_ignored() {
+        assert_url("  example.com  ", "https://example.com/");
+        assert_search("  weather ", "weather");
+    }
+
+    #[test]
+    fn nothing_typed_is_an_error() {
+        assert!(GosubAddressParser::parse("", &never_visited).is_err());
+        assert!(GosubAddressParser::parse("   ", &never_visited).is_err());
+        assert!(GosubAddressParser::parse("?", &never_visited).is_err());
+    }
+
+    #[test]
+    fn a_host_with_a_known_top_level_name_is_an_address() {
+        assert_url("example.com", "https://example.com/");
+        assert_url("example.co.uk/a?q=1", "https://example.co.uk/a?q=1");
+        assert_url("example.com.", "https://example.com./");
+        assert_url("b\u{fc}cher.de", "https://xn--bcher-kva.de/");
+    }
+
+    #[test]
+    fn a_host_under_a_special_use_name_is_an_address() {
+        assert_url("printer.local", "https://printer.local/");
+        assert_url("app.test", "https://app.test/");
+        assert_url("svc.internal", "https://svc.internal/");
+        assert_url("app.localhost", "https://app.localhost/");
+    }
+
+    #[test]
+    fn localhost_and_ip_addresses_are_addresses() {
+        assert_url("localhost", "https://localhost/");
+        assert_url("192.168.1.1", "https://192.168.1.1/");
+        assert_url("[::1]:8080", "https://[::1]:8080/");
+    }
+
+    #[test]
+    fn a_host_and_port_is_an_address_not_a_scheme() {
+        assert_url("localhost:8080", "https://localhost:8080/");
+        assert_url("example.com:8443/a", "https://example.com:8443/a");
+        assert_url("intranet:8080", "https://intranet:8080/");
+    }
+
+    #[test]
+    fn a_trailing_slash_makes_a_word_an_address() {
+        assert_url("intranet/", "https://intranet/");
+    }
+
+    #[test]
+    fn credentials_are_never_searched() {
+        assert_url("user:pass@example.com", "https://user:pass@example.com/");
+        assert_url("user:pass@intranet", "https://user:pass@intranet/");
+    }
+
+    #[test]
+    fn a_word_visited_as_a_host_is_an_address_over_the_scheme_it_was_visited_with() {
+        let visited = |host: &str| (host == "jira").then(|| "http".to_string());
+        assert_eq!(
+            GosubAddressParser::parse("jira", &visited).unwrap(),
+            Address::Url(GosubRenderMode::Rendered, Url::parse("http://jira/").unwrap())
+        );
+        assert_eq!(
+            GosubAddressParser::parse("jira/browse/GOS-1", &visited).unwrap(),
+            Address::Url(GosubRenderMode::Rendered, Url::parse("http://jira/browse/GOS-1").unwrap())
+        );
+        assert_eq!(GosubAddressParser::parse("wiki", &visited).unwrap(), Address::Search("wiki".into()));
+    }
+
+    #[test]
+    fn a_url_with_a_scheme_is_an_address_even_with_spaces() {
+        assert_url("https://example.com/a b", "https://example.com/a%20b");
+        assert_url("gemini://geminiprotocol.net/", "gemini://geminiprotocol.net/");
+        assert_url("mailto:someone@example.com", "mailto:someone@example.com");
+        assert_url("gosub://config", "gosub://config");
+    }
+
+    #[test]
+    fn a_url_with_a_scheme_that_does_not_parse_is_an_error_not_a_search() {
+        for input in [
+            "https://",
+            "http://",
+            "ftp://",
+            "https:///",
+            "https://exa mple.com/p?token=abc",
+            "https://example.com:99999/x",
+            "http://[::1",
+        ] {
+            assert!(GosubAddressParser::parse(input, &never_visited).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_special_scheme_is_an_address_without_its_slashes() {
+        assert_url("https:example.com/secret", "https://example.com/secret");
+        assert_url("http:/example.com", "http://example.com/");
+        assert_url("HTTPS://example.com", "https://example.com/");
+    }
+
+    #[test]
+    fn a_password_is_never_searched() {
+        assert_url("user:pass@example.com/a b", "https://user:pass@example.com/a%20b");
+        for input in [
+            "admin:hunter2@nas /share",
+            "user:pass@",
+            "user:pass@host:99999",
+            ":pass@host x",
+            "user:pass@example.com a b",
+        ] {
+            assert!(GosubAddressParser::parse(input, &never_visited).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_with_a_space_in_its_path_is_an_address() {
+        assert_url("example.com/My Document.pdf", "https://example.com/My%20Document.pdf");
+        assert_url("192.168.1.1/a b", "https://192.168.1.1/a%20b");
+        assert_url("localhost:8080/a b", "https://localhost:8080/a%20b");
+        assert_url("user@example.com/a b", "https://user@example.com/a%20b");
+        assert_url("example.com/path\n/more", "https://example.com/path/more");
+        assert_url("example.com?q=hello world", "https://example.com/?q=hello%20world");
+        assert_url("example.com#my section", "https://example.com/#my%20section");
+        let visited = |host: &str| (host == "jira").then(|| "http".to_string());
+        assert_eq!(
+            GosubAddressParser::parse("jira/browse/GOS 1", &visited).unwrap(),
+            Address::Url(GosubRenderMode::Rendered, Url::parse("http://jira/browse/GOS%201").unwrap())
+        );
+    }
+
+    #[test]
+    fn words_after_an_address_without_a_path_are_a_search() {
+        assert_search("example.com is down", "example.com is down");
+        assert_search("john@example.com email", "john@example.com email");
+        assert_search("what? no way", "what? no way");
+        assert_search("c# tutorial", "c# tutorial");
+    }
+
+    #[test]
+    fn an_empty_user_name_is_not_credentials() {
+        assert_search("@rustlang", "@rustlang");
+    }
+
+    #[test]
+    fn an_address_the_shell_holds_is_never_a_search() {
+        for (input, url) in [
+            ("javascript:void(0)", "javascript:void(0)"),
+            ("magnet:?xt=urn:btih:abcdef", "magnet:?xt=urn:btih:abcdef"),
+            ("https://example.com/a", "https://example.com/a"),
+        ] {
+            let (mode, found) = GosubAddressParser::parse_address(input).unwrap();
+            assert_eq!((mode, found.as_str()), (GosubRenderMode::Rendered, url));
+        }
+    }
+
+    #[test]
+    fn a_render_mode_takes_an_address_never_a_search() {
+        assert!(GosubAddressParser::parse("source:rust lang", &never_visited).is_err());
+        assert_eq!(
+            parse("view-source:example.com"),
+            Address::Url(GosubRenderMode::Source, Url::parse("https://example.com/").unwrap())
+        );
     }
 }

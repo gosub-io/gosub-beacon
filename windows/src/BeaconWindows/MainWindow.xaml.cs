@@ -450,9 +450,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        // The engine accepts what a user would type ("example.com", "gosub://home", a
-        // filesystem path), so no URL fixing is needed here.
-        Navigate(url);
+        // Typed: words go to the search engine, anything else is loaded as an address.
+        Navigate(_browser.ResolveTyped(url) ?? url);
         _page.Focus();
         e.Handled = true;
     }

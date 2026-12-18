@@ -341,6 +341,18 @@ int main(void) {
     CHECK(url && strstr(url, "beacon-ffi-b.html") != NULL, "forward returns to the second page (%s)", url ? url : "null");
     beacon_string_free(url);
 
+    /* typed text: words are a search, an address stays one. The profile is kept between
+     * runs, so the engine is chosen here rather than assumed. */
+    CHECK(beacon_setting_set(browser, "useragent.search.engine", "duckduckgo"), "the search engine can be set");
+    char *typed = beacon_resolve_typed(browser, "rust lang");
+    CHECK(typed && strcmp(typed, "https://html.duckduckgo.com/html/?q=rust+lang") == 0, "words typed are a search (%s)",
+          typed ? typed : "null");
+    beacon_string_free(typed);
+    typed = beacon_resolve_typed(browser, "example.com");
+    CHECK(typed && strcmp(typed, "https://example.com/") == 0, "an address typed stays an address (%s)",
+          typed ? typed : "null");
+    beacon_string_free(typed);
+
     /* ── 4. scrolling changes what is drawn ────────────────────────────── */
     printf("\nscrolling\n");
     beacon_navigate(browser, tab, url_tall);
