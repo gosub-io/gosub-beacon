@@ -182,6 +182,13 @@ impl PaneLayout {
         Some(new)
     }
 
+    /// Split `pane` and show `tab` in the new half, which takes the focus.
+    pub fn split_to_show(&mut self, pane: PaneId, split: Split, tab: TabId) -> Option<PaneId> {
+        let new = self.split(pane, split)?;
+        self.show(new, tab);
+        Some(new)
+    }
+
     /// Close `pane`. Returns the tab it showed, which the frontend parks rather than closes.
     /// The last pane cannot be closed.
     pub fn close(&mut self, pane: PaneId) -> Option<TabId> {
@@ -426,5 +433,37 @@ mod tests {
         layout.close(third);
         layout.focus(third);
         assert_eq!(layout.focused(), first);
+    }
+
+    #[test]
+    fn a_split_to_show_a_tab_leaves_no_pane_empty() {
+        let mut layout = PaneLayout::new();
+        let (a, b, c) = (TabId::new(), TabId::new(), TabId::new());
+        let first = layout.focused();
+        layout.show(first, a);
+        let second = layout.split_to_show(first, Split::Horizontal, b).unwrap();
+        assert_eq!(layout.focused(), second);
+        assert_eq!(layout.tab_in(second), Some(b));
+
+        // Focus moving back before anything else happens changes nothing about the new pane.
+        layout.focus(first);
+        let third = layout.split_to_show(second, Split::Vertical, c).unwrap();
+        assert_eq!(layout.focused(), third);
+        for (pane, tab) in [(first, a), (second, b), (third, c)] {
+            assert_eq!(layout.tab_in(pane), Some(tab));
+        }
+
+        // Closing a pane focuses a sibling that shows a tab.
+        layout.close(third);
+        assert_eq!(layout.tab_in(layout.focused()), Some(b));
+    }
+
+    #[test]
+    fn a_split_of_a_pane_not_in_the_layout_shows_nothing() {
+        let mut layout = PaneLayout::new();
+        let tab = TabId::new();
+        assert_eq!(layout.split_to_show(PaneId(7), Split::Horizontal, tab), None);
+        assert_eq!(layout.pane_of(tab), None);
+        assert!(!layout.is_split());
     }
 }

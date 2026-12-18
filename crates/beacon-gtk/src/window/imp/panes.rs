@@ -38,9 +38,14 @@ impl BrowserWindow {
         self.panes.borrow().is_split()
     }
 
-    /// Split the focused pane; a new tab opens in the new half, which takes focus.
+    /// Split the focused pane; a new tab opens in the new half, which takes focus. Its tab is
+    /// made first and goes into the pane with the split: a tab that came later would land in
+    /// whatever pane had the focus by then, and leave the new one empty.
     pub(crate) fn split_pane(&self, split: Split) {
         let active = self.active_tab_id();
+        let Some(tab) = self.open_tab(None, "gosub://home", None) else {
+            return;
+        };
         self.change_panes(|panes| {
             if !panes.is_split() {
                 // The one pane shows the active tab; the model only learns that now.
@@ -50,12 +55,9 @@ impl BrowserWindow {
                 }
             }
             let focused = panes.focused();
-            panes.split(focused, split);
+            panes.split_to_show(focused, split, tab);
         });
-        let sender = self.sender.clone();
-        runtime().spawn(async move {
-            let _ = sender.send(super::Message::OpenTabForeground("gosub://home".into(), None)).await;
-        });
+        self.activate_tab(tab);
     }
 
     /// Close the focused pane. Its tab stays open, parked, like a tab in the background.
