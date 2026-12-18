@@ -42,6 +42,8 @@ fn source_mode(mode: &GosubRenderMode) -> Option<bool> {
     }
 }
 
+mod panes;
+
 pub trait WidgetExtTabId {
     fn set_tab_id(&self, tab_id: TabId);
     fn get_tab_id(&self) -> Option<TabId>;
@@ -241,6 +243,15 @@ pub struct BrowserWindow {
     /// formula (`content_stack` logical px) and every switch to it would land a differing
     /// `SetViewport`, which drops the whole tile cache and re-lays-out the page.
     pub last_viewport: Rc<Cell<Option<(u32, u32)>>>,
+    /// How the content area is split into panes, and which tab each shows (see `panes`).
+    pub(crate) panes: RefCell<beacon_core::pane::PaneLayout>,
+    /// One `Box` per pane, holding the page of the tab it shows.
+    pane_slots: RefCell<HashMap<beacon_core::pane::PaneId, gtk4::Box>>,
+    /// Holds the tree of panes in place of `content_stack` while the window is split.
+    pane_host: gtk4::Box,
+    /// Set when a tab closed while split: the activation the tab manager follows it with must
+    /// not replace what the focused pane shows.
+    swallow_activate: Cell<bool>,
     /// Browser state that reacts to the engine: the engine-tab mapping, the download
     /// list, MRU order and the closed-tab stack. Shares `tab_manager` above.
     pub beacon: Rc<RefCell<Beacon>>,
@@ -389,6 +400,10 @@ impl Default for BrowserWindow {
             engine: Rc::new(RefCell::new(None)),
             render_areas: Rc::new(RefCell::new(HashMap::new())),
             last_viewport: Rc::new(Cell::new(None)),
+            panes: RefCell::new(beacon_core::pane::PaneLayout::new()),
+            pane_slots: RefCell::new(HashMap::new()),
+            pane_host: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+            swallow_activate: Cell::new(false),
             beacon: Rc::new(RefCell::new(Beacon::new(
                 tab_manager.clone(),
                 runtime().handle().clone(),
@@ -462,6 +477,7 @@ impl ObjectImpl for BrowserWindow {
             .borrow_mut()
             .set_platform(Rc::new(crate::platform::GtkPlatform::new(&self.obj())));
         self.setup_tab_strip_sizing();
+        self.setup_panes();
         self.setup_downloads_popover();
         self.setup_bookmark_button();
         self.setup_devtools();
@@ -3099,15 +3115,17 @@ impl BrowserWindow {
                         self.tab_strip.remove(&chip);
                     }
                     if let Some(page) = self.page_for_tab(tab_id) {
-                        self.content_stack.remove(&page);
+                        panes::unparent_page(&self.content_stack, &page);
                     }
                     self.render_areas.borrow_mut().remove(&tab_id);
+                    self.pane_tab_closed(tab_id);
                 }
                 TabCommand::CloseAll => {
                     // Only the chips: the new-tab button is also a child of the strip.
                     for chip in self.chips() {
                         self.tab_strip.remove(&chip);
                     }
+                    self.reset_panes();
                     while let Some(page) = self.content_stack.first_child() {
                         self.content_stack.remove(&page);
                     }
@@ -3161,6 +3179,8 @@ impl BrowserWindow {
                 }
             }
         }
+        // A close with no activation after it (the last tab went) leaves nothing to redirect.
+        self.swallow_activate.set(false);
 
         // Chip count may have changed, so the per-tab width budget has too.
         self.relayout_tab_strip();
@@ -3640,7 +3660,7 @@ impl BrowserWindow {
             }
             child = widget.next_sibling();
         }
-        None
+        self.pane_page_for_tab(tab_id)
     }
 
     /// Make `tab_id` the visible tab: check its chip, show its page, and sync
@@ -3786,6 +3806,9 @@ impl BrowserWindow {
     }
 
     pub(crate) fn activate_tab(&self, tab_id: TabId) {
+        let tab_id = self.redirect_activation(tab_id);
+        // Split, the panes decide what is shown and what draws.
+        let split = self.panes_split();
         // A background tab that keeps drawing at 30 fps is a laptop-fan bug, and with one
         // shared GPU context it competes with the tab the user is actually looking at. The
         // tab keeps loading either way: suspending stops its rendering, nothing else.
@@ -3795,7 +3818,7 @@ impl BrowserWindow {
         if outgoing.is_some() {
             self.hide_invalid(None);
         }
-        if let Some(previous) = outgoing {
+        if let Some(previous) = outgoing.filter(|_| !split) {
             let handle = {
                 let manager = self.tab_manager.lock().unwrap();
                 manager.get_tab(previous).and_then(|tab| tab.tab_handle())
@@ -3815,13 +3838,17 @@ impl BrowserWindow {
         }
         // Correct the engine's viewport for this tab BEFORE it is shown, so its GLArea's
         // first-ever resize does not land as a change and trigger a full re-layout.
-        self.sync_viewport_for(tab_id);
-        if let Some(page) = self.page_for_tab(tab_id) {
-            self.content_stack.set_visible_child(&page);
+        if split {
+            self.show_in_panes(tab_id);
+        } else {
+            self.sync_viewport_for(tab_id);
+            if let Some(page) = self.page_for_tab(tab_id) {
+                self.content_stack.set_visible_child(&page);
+            }
         }
         // ...and only now start it drawing again, with the viewport it is about to be shown
         // at rather than the one the last active tab left behind.
-        if outgoing.is_some() {
+        if outgoing.is_some() && !split {
             let handle = {
                 let manager = self.tab_manager.lock().unwrap();
                 manager.get_tab(tab_id).and_then(|tab| tab.tab_handle())

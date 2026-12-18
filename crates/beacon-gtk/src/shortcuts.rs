@@ -88,6 +88,47 @@ pub const SHORTCUTS: &[Shortcut] = &[
         scope: Scope::Window,
         subtitle: Some("Ctrl+1 to Ctrl+9"),
     },
+    // ── Panes ───────────────────────────────────────────────────────────
+    Shortcut {
+        action: "app.split-pane-right",
+        title: "Split pane right",
+        group: "Panes",
+        accels: "<Primary><Alt>backslash",
+        scope: Scope::Window,
+        subtitle: None,
+    },
+    Shortcut {
+        action: "app.split-pane-down",
+        title: "Split pane down",
+        group: "Panes",
+        accels: "<Primary><Alt>minus",
+        scope: Scope::Window,
+        subtitle: None,
+    },
+    Shortcut {
+        action: "app.close-pane",
+        title: "Close pane",
+        group: "Panes",
+        accels: "<Primary><Alt>W",
+        scope: Scope::Window,
+        subtitle: None,
+    },
+    Shortcut {
+        action: "app.focus-pane-next",
+        title: "Next pane",
+        group: "Panes",
+        accels: "<Primary><Alt>bracketright",
+        scope: Scope::Window,
+        subtitle: None,
+    },
+    Shortcut {
+        action: "app.focus-pane-prev",
+        title: "Previous pane",
+        group: "Panes",
+        accels: "<Primary><Alt>bracketleft",
+        scope: Scope::Window,
+        subtitle: None,
+    },
     // ── Navigation ──────────────────────────────────────────────────────
     Shortcut {
         action: "app.navigate-back",
