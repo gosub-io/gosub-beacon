@@ -192,6 +192,7 @@ impl BrowserWindow {
             while let Some(child) = self.pane_host.first_child() {
                 self.pane_host.remove(&child);
             }
+            self.pane_shape.replace(None);
             self.pane_host.set_visible(false);
             self.content_stack.set_visible(true);
             if let Some(page) = panes.tab_in(panes.focused()).and_then(|tab| self.page_for_tab(tab)) {
@@ -215,6 +216,15 @@ impl BrowserWindow {
                 None => slot.append(&empty_pane()),
             }
         }
+
+        // The same shape keeps its widgets: building them again would re-realize every page
+        // and put the dividers back in the middle.
+        let shape = (panes.root().clone(), panes.is_zoomed());
+        if self.pane_shape.borrow().as_ref() == Some(&shape) {
+            self.mark_focused_slot();
+            return;
+        }
+        self.pane_shape.replace(Some(shape));
 
         while let Some(child) = self.pane_host.first_child() {
             self.pane_host.remove(&child);
@@ -255,18 +265,42 @@ impl BrowserWindow {
                 paned.set_shrink_end_child(false);
                 paned.set_start_child(Some(&self.build_pane_widget(first)));
                 paned.set_end_child(Some(&self.build_pane_widget(second)));
-                // Halves, once the paned knows its size; `GtkPaned` only takes a position in px.
+                let Some(key) = node.key() else {
+                    return paned.upcast();
+                };
+                // The divider goes where the layout keeps it, on the first frame the paned has a
+                // size; `GtkPaned` only takes a position in px.
+                let window = self.obj().downgrade();
                 paned.connect_map(move |paned| {
-                    let paned = paned.clone();
-                    glib::idle_add_local_once(move || {
-                        let size = match paned.orientation() {
-                            gtk4::Orientation::Horizontal => paned.width(),
-                            _ => paned.height(),
-                        };
-                        if size > 0 {
-                            paned.set_position(size / 2);
+                    let window = window.clone();
+                    paned.add_tick_callback(move |paned, _| {
+                        let size = paned_size(paned);
+                        if size <= 0 {
+                            return glib::ControlFlow::Continue;
                         }
+                        if let Some(window) = window.upgrade() {
+                            let ratio = window.imp().panes.borrow().ratio(key);
+                            paned.set_position((f64::from(size) * ratio).round() as i32);
+                        }
+                        glib::ControlFlow::Break
                     });
+                });
+                // A divider the user moved stays there. Positions GTK picks itself, before one
+                // is set, and those of a paned being taken apart are not kept.
+                let window = self.obj().downgrade();
+                paned.connect_position_notify(move |paned| {
+                    let size = paned_size(paned);
+                    if !paned.is_position_set() || !paned.is_mapped() || size <= 0 {
+                        return;
+                    }
+                    if paned.start_child().is_none() || paned.end_child().is_none() {
+                        return;
+                    }
+                    if let Some(window) = window.upgrade() {
+                        if let Ok(mut panes) = window.imp().panes.try_borrow_mut() {
+                            panes.set_ratio(key, f64::from(paned.position()) / f64::from(size));
+                        }
+                    }
                 });
                 paned.upcast()
             }
@@ -361,4 +395,12 @@ fn empty_pane() -> Widget {
     label.set_hexpand(true);
     label.set_vexpand(true);
     label.upcast()
+}
+
+/// The length of `paned` along its divider's axis.
+fn paned_size(paned: &gtk4::Paned) -> i32 {
+    match paned.orientation() {
+        gtk4::Orientation::Horizontal => paned.width(),
+        _ => paned.height(),
+    }
 }

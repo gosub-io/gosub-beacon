@@ -12,6 +12,10 @@
 use crate::tab::TabId;
 use std::collections::HashMap;
 
+/// A split, named by the first pane on each side of it. The name holds while panes inside it
+/// split, and while panes close that are not first on either side.
+pub type SplitKey = (PaneId, PaneId);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PaneId(u32);
 
@@ -35,6 +39,28 @@ pub enum PaneNode {
 }
 
 impl PaneNode {
+    /// The name of this split; `None` for a pane.
+    pub fn key(&self) -> Option<SplitKey> {
+        match self {
+            PaneNode::Leaf(_) => None,
+            PaneNode::Split { first, second, .. } => Some((first.first_leaf(), second.first_leaf())),
+        }
+    }
+
+    fn first_leaf(&self) -> PaneId {
+        match self {
+            PaneNode::Leaf(id) => *id,
+            PaneNode::Split { first, .. } => first.first_leaf(),
+        }
+    }
+
+    fn has_split(&self, key: SplitKey) -> bool {
+        match self {
+            PaneNode::Leaf(_) => false,
+            PaneNode::Split { first, second, .. } => self.key() == Some(key) || first.has_split(key) || second.has_split(key),
+        }
+    }
+
     fn contains(&self, pane: PaneId) -> bool {
         match self {
             PaneNode::Leaf(id) => *id == pane,
@@ -102,6 +128,8 @@ pub struct PaneLayout {
     next_id: u32,
     /// The focused pane fills the window.
     zoomed: bool,
+    /// Where each split's divider sits, as a part of the split's size; halves when unset.
+    ratios: HashMap<SplitKey, f64>,
 }
 
 impl Default for PaneLayout {
@@ -120,6 +148,7 @@ impl PaneLayout {
             tabs: HashMap::new(),
             next_id: 1,
             zoomed: false,
+            ratios: HashMap::new(),
         }
     }
 
@@ -197,6 +226,8 @@ impl PaneLayout {
         }
         let next = self.root.remove_leaf(pane);
         self.zoomed = false;
+        let root = &self.root;
+        self.ratios.retain(|key, _| root.has_split(*key));
         if self.focused == pane {
             if let Some(next) = next {
                 self.focused = next;
@@ -230,6 +261,19 @@ impl PaneLayout {
         let pane = self.pane_of(tab)?;
         self.tabs.remove(&pane);
         Some(pane)
+    }
+
+    /// Where the divider of the split `key` sits, as a part of the split's size.
+    pub fn ratio(&self, key: SplitKey) -> f64 {
+        self.ratios.get(&key).copied().unwrap_or(0.5)
+    }
+
+    /// The divider of the split `key` was moved to `ratio` of its size. Ignored for a split
+    /// that is not in the layout and for a ratio outside 0..=1.
+    pub fn set_ratio(&mut self, key: SplitKey, ratio: f64) {
+        if (0.0..=1.0).contains(&ratio) && self.root.has_split(key) {
+            self.ratios.insert(key, ratio);
+        }
     }
 
     /// Every pane on screen: all of them, or the zoomed one.
@@ -456,6 +500,53 @@ mod tests {
         // Closing a pane focuses a sibling that shows a tab.
         layout.close(third);
         assert_eq!(layout.tab_in(layout.focused()), Some(b));
+    }
+
+    #[test]
+    fn a_divider_keeps_its_place_while_the_layout_changes_around_it() {
+        let mut layout = PaneLayout::new();
+        let first = layout.focused();
+        let second = layout.split(first, Split::Horizontal).unwrap();
+        let outer = layout.root().key().unwrap();
+        assert_eq!(layout.ratio(outer), 0.5);
+        layout.set_ratio(outer, 0.3);
+
+        // Focus, zoom and splits on either side leave it where it was.
+        layout.focus(first);
+        layout.toggle_zoom();
+        layout.toggle_zoom();
+        let third = layout.split(first, Split::Vertical).unwrap();
+        let fourth = layout.split(second, Split::Vertical).unwrap();
+        assert_eq!(layout.root().key(), Some(outer));
+        assert_eq!(layout.ratio(outer), 0.3);
+
+        // So does closing a pane that is not first on either side.
+        layout.close(third);
+        layout.close(fourth);
+        assert_eq!(layout.root().key(), Some(outer));
+        assert_eq!(layout.ratio(outer), 0.3);
+
+        // Closing a pane that names it ends the split, and its ratio.
+        layout.close(second);
+        assert_eq!(layout.ratio(outer), 0.5);
+        layout.split(first, Split::Horizontal);
+        assert_ne!(layout.root().key(), Some(outer));
+    }
+
+    #[test]
+    fn a_ratio_is_only_kept_for_a_split_in_the_layout() {
+        let mut layout = PaneLayout::new();
+        let first = layout.focused();
+        let second = layout.split(first, Split::Horizontal).unwrap();
+        let key = (first, second);
+        for bad in [-0.1, 1.5, f64::NAN, f64::INFINITY] {
+            layout.set_ratio(key, bad);
+            assert_eq!(layout.ratio(key), 0.5);
+        }
+        layout.set_ratio((second, first), 0.2);
+        assert_eq!(layout.ratio((second, first)), 0.5);
+        layout.set_ratio(key, 0.8);
+        assert_eq!(layout.ratio(key), 0.8);
     }
 
     #[test]

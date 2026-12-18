@@ -247,6 +247,8 @@ pub struct BrowserWindow {
     pub(crate) panes: RefCell<beacon_core::pane::PaneLayout>,
     /// One `Box` per pane, holding the page of the tab it shows.
     pane_slots: RefCell<HashMap<beacon_core::pane::PaneId, gtk4::Box>>,
+    /// The layout shape the pane widgets were built for, zoom included; `None` when not split.
+    pane_shape: RefCell<Option<(beacon_core::pane::PaneNode, bool)>>,
     /// Holds the tree of panes in place of `content_stack` while the window is split.
     pane_host: gtk4::Box,
     /// Set when a tab closed while split: the activation the tab manager follows it with must
@@ -402,6 +404,7 @@ impl Default for BrowserWindow {
             last_viewport: Rc::new(Cell::new(None)),
             panes: RefCell::new(beacon_core::pane::PaneLayout::new()),
             pane_slots: RefCell::new(HashMap::new()),
+            pane_shape: RefCell::new(None),
             pane_host: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
             swallow_activate: Cell::new(false),
             beacon: Rc::new(RefCell::new(Beacon::new(
