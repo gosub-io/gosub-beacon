@@ -194,6 +194,12 @@
                                 </child>
                             </object>
                         </child>
+                        <child>
+                            <object class="BeaconThrobber" id="throbber">
+                                <property name="valign">center</property>
+                                <property name="margin-start">4</property>
+                            </object>
+                        </child>
                     </object>
                 </child>
 

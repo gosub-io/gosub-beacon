@@ -81,6 +81,9 @@ pub struct BrowserWindow {
     pub btn_next: TemplateChild<Button>,
     #[template_child]
     pub btn_refresh: TemplateChild<Button>,
+    /// The lighthouse at the end of the nav toolbar; animates while the active tab loads.
+    #[template_child]
+    pub throbber: TemplateChild<super::throbber::Throbber>,
     #[template_child]
     pub headerbar: TemplateChild<gtk4::HeaderBar>,
     #[template_child]
@@ -330,6 +333,7 @@ impl Default for BrowserWindow {
             btn_prev: TemplateChild::default(),
             btn_next: TemplateChild::default(),
             btn_refresh: TemplateChild::default(),
+            throbber: TemplateChild::default(),
             headerbar: TemplateChild::default(),
             tab_strip: TemplateChild::default(),
             tab_scroller: TemplateChild::default(),
@@ -459,6 +463,7 @@ impl ObjectSubclass for BrowserWindow {
     type ParentType = gtk4::ApplicationWindow;
 
     fn class_init(klass: &mut Self::Class) {
+        super::throbber::Throbber::ensure_type();
         klass.bind_template();
         klass.bind_template_callbacks();
     }
@@ -486,6 +491,7 @@ impl ObjectImpl for BrowserWindow {
         self.setup_panes();
         self.setup_downloads_popover();
         self.setup_bookmark_button();
+        self.setup_throbber();
         self.setup_devtools();
         self.setup_url_completion();
         self.sync_dark_mode_button();
@@ -569,6 +575,11 @@ impl BrowserWindow {
     /// never a search.
     #[template_callback]
     fn handle_home_clicked(&self, _btn: &Button) {
+        self.go_home();
+    }
+
+    /// Load the home page in the active tab.
+    fn go_home(&self) {
         let Some(tab_id) = self.active_tab_id() else {
             return;
         };
@@ -3213,6 +3224,7 @@ impl BrowserWindow {
             .active_tab_id()
             .and_then(|id| self.tab_manager.lock().unwrap().get_tab(id).map(|t| t.is_loading()))
             .unwrap_or(false);
+        self.throbber.set_loading(loading);
         if loading {
             self.btn_refresh.set_icon_name("process-stop-symbolic");
             self.btn_refresh.set_tooltip_text(Some("Stop loading"));
@@ -4459,6 +4471,19 @@ impl BrowserWindow {
         self.btn_bookmark.connect_clicked(move |_| {
             window.imp().toggle_bookmark();
         });
+    }
+
+    /// A click on the throbber goes home, as Netscape's did.
+    fn setup_throbber(&self) {
+        let click = GestureClick::new();
+        let window = self.obj().downgrade();
+        click.connect_released(move |_, _, _, _| {
+            if let Some(window) = window.upgrade() {
+                window.imp().go_home();
+            }
+        });
+        self.throbber.add_controller(click);
+        self.throbber.set_cursor_from_name(Some("pointer"));
     }
 
     /// "Page — Gosub Beacon Preview", with " (Private)" in a private window.

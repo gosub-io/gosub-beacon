@@ -10,5 +10,8 @@
         <file>about.png</file>
         <file>about-credits.png</file>
         <file>picker-sidebar.png</file>
+        <file>throbber-32.png</file>
+        <file>throbber-64.png</file>
+        <file>throbber-idle.svg</file>
     </gresource>
 </gresources>
