@@ -1,0 +1,106 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-labelledby="title">
+  <title id="title">Beacon lighthouse</title>
+  <defs>
+    <clipPath id="disc"><circle cx="96" cy="96" r="96"/></clipPath>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="85" cy="0" r="151">
+      <stop stop-color="#15385d"/>
+      <stop offset=".55" stop-color="#092a4b"/>
+      <stop offset="1" stop-color="#001b39"/>
+    </radialGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#ffe2ce" stop-opacity=".85"/>
+      <stop offset=".23" stop-color="#f9daca" stop-opacity=".29"/>
+      <stop offset=".44" stop-color="#ffebce" stop-opacity=".12"/>
+      <stop offset=".72" stop-color="#f7e6cc" stop-opacity=".035"/>
+      <stop offset="1" stop-color="#fff3df" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" x2="1" y2="0">
+      <stop stop-color="#fffbf6"/>
+      <stop offset=".28" stop-color="#c5cad1"/>
+      <stop offset=".65" stop-color="#536c89"/>
+      <stop offset="1" stop-color="#112f53"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1="0" y1=".35" x2="1" y2=".5">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".46" stop-color="#f6f7fa"/>
+      <stop offset="1" stop-color="#dce4ef"/>
+    </linearGradient>
+    <linearGradient id="ledge" x2="0" y2="1">
+      <stop stop-color="#465874"/>
+      <stop offset="1" stop-color="#2d405b" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="glass">
+      <stop stop-color="#fff9ee"/>
+      <stop offset=".16" stop-color="#eacfb5"/>
+      <stop offset=".28" stop-color="#fff1d9"/>
+      <stop offset=".7" stop-color="#fff3e3"/>
+      <stop offset=".94" stop-color="#dac2b1"/>
+      <stop offset="1" stop-color="#fcf5ee"/>
+    </linearGradient>
+    <radialGradient id="lamp">
+      <stop offset=".32" stop-color="#fff"/>
+      <stop offset=".66" stop-color="#fffcf4" stop-opacity=".88"/>
+      <stop offset="1" stop-color="#fff7ea" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tower" gradientUnits="userSpaceOnUse" x1="75" y1="80" x2="150" y2="100">
+      <stop stop-color="#fff"/>
+      <stop offset=".22" stop-color="#f6f7fa"/>
+      <stop offset=".54" stop-color="#dfe7ef"/>
+      <stop offset="1" stop-color="#cfdbea"/>
+    </linearGradient>
+    <linearGradient id="foam" gradientUnits="userSpaceOnUse" x1="28" y1="130" x2="156" y2="151">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".42" stop-color="#f0f3f8"/>
+      <stop offset="1" stop-color="#cdd9e9"/>
+    </linearGradient>
+    <linearGradient id="swell" x2="0" y2="1">
+      <stop stop-color="#0662a4"/>
+      <stop offset=".68" stop-color="#003a70"/>
+      <stop offset="1" stop-color="#002f61"/>
+    </linearGradient>
+    <radialGradient id="glint" gradientUnits="userSpaceOnUse" cx="72" cy="116" r="67" gradientTransform="translate(0 53.36) scale(1 .54)">
+      <stop stop-color="#5896c2" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#609ac1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#035b9d"/>
+      <stop offset=".45" stop-color="#003b70"/>
+      <stop offset=".8" stop-color="#002852"/>
+      <stop offset="1" stop-color="#00234a"/>
+    </linearGradient>
+    <radialGradient id="reflection" gradientUnits="userSpaceOnUse" cx="89" cy="138" r="89" gradientTransform="translate(0 69) scale(1 .5)">
+      <stop stop-color="#0068aa" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#0068aa" stop-opacity="0"/>
+    </radialGradient>
+    <path id="middle" d="M0 135.5 C16 122.5 31 116.35 50 116.35 C89 116.35 121 144.95 157 144.95 Q177 145 192 134 V178 H0Z"/>
+    <path id="front" d="M0 153 Q20 136.65 44 136.65 C78 136.65 106 164.75 142 164.75 Q171 164.75 192 145 V192 H0Z"/>
+  </defs>
+  <g clip-path="url(#disc)">
+    <g id="night">
+      <path fill="url(#sky)" d="M0 0H192V192H0Z"/>
+      <circle cx="91.5" cy="51" r="64" fill="url(#halo)"/>
+      <path fill="url(#beam)" d="M103 47.8 192 29.5V77.8L103 56Z"/>
+    </g>
+    <g id="lighthouse">
+      <path fill="url(#tower)" d="M0 134 C15 118 33 109 54 109 Q62 109 70.5 110.6 L77.1 70.2 Q90.6 67.3 105.3 70.1 L110.8 123.8 C129 131.5 147 139.8 165 139.8 Q182 139.8 192 133V180H0Z"/>
+      <path fill="#142f4d" d="M88.7 80.8H94.4V93.5H88.7Z"/>
+      <path fill="url(#ledge)" d="M73 65.6 Q91.5 62.3 108.8 65.6 L105 70Q91 67 77 70Z"/>
+      <path fill="url(#glass)" d="M79 44Q91 42 104.1 44V60H79Z"/>
+      <path stroke="#fff" stroke-opacity=".82" stroke-width="1.1" d="M85 44V58M100 44V58"/>
+      <ellipse cx="91.2" cy="51.6" rx="12.8" ry="10.4" fill="url(#lamp)"/>
+      <path fill="url(#porcelain)" d="M78.6 62.5V58.3Q91 56.4 104 58.2V62.5Z"/>
+      <path fill="url(#porcelain)" d="M73 65.7V63.7C73 60.8 108.8 60.8 108.8 63.7V65.7Q91 62.5 73 65.7Z"/>
+      <path fill="url(#ledge)" d="M77 43.2Q91 40.3 106 43.2L104 45Q91 43.1 79 45Z"/>
+      <path fill="url(#porcelain)" d="M79.7 41Q82.7 35.4 89.2 34.1L91 31H93L94.5 34.1Q101 35.6 103.5 41Z"/>
+      <path fill="#fff" d="M92 24C92.5 27.7 93 29 95.6 29.8Q92.5 30.7 92 34Q91.3 30.6 88.6 29.8C90.9 29 91.4 28 92 24Z"/>
+      <path fill="url(#porcelain)" d="M77 43.5V42.5C77 39.1 106 39.1 106 42.5V43.5Q91.5 40.9 77 43.5Z"/>
+    </g>
+    <g id="waves">
+      <use xlink:href="#middle" fill="url(#swell)"/>
+      <use xlink:href="#middle" fill="url(#glint)"/>
+      <path fill="url(#foam)" d="M0 143.5 Q21 129.65 43 129.65 C77 129.65 107 157.8 142 157.8 Q170 157.8 192 136V183H0Z"/>
+      <use xlink:href="#front" fill="url(#sea)"/>
+      <use xlink:href="#front" fill="url(#reflection)"/>
+    </g>
+  </g>
+</svg>

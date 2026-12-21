@@ -8,6 +8,7 @@ mod message;
 mod page_context_menu;
 mod rows;
 mod tab_context_menu;
+mod throbber;
 
 use crate::application::Application;
 use crate::runtime;
