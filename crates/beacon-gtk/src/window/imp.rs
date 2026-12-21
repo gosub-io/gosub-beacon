@@ -4477,7 +4477,11 @@ impl BrowserWindow {
     fn setup_throbber(&self) {
         let click = GestureClick::new();
         let window = self.obj().downgrade();
-        click.connect_released(move |_, _, _, _| {
+        click.connect_released(move |gesture, _, x, y| {
+            // `released` fires for a press dragged off the throbber too; that is no click.
+            if !gesture.widget().is_some_and(|w| w.contains(x, y)) {
+                return;
+            }
             if let Some(window) = window.upgrade() {
                 window.imp().go_home();
             }
