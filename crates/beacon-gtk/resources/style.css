@@ -255,7 +255,7 @@ row.modified label.config-name {
 }
 label.config-list-summary {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 13px;
 }
 label.config-badge {
     font-size: 11px;
@@ -280,7 +280,7 @@ label.config-special {
 }
 label.config-type {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 13px;
     opacity: 0.65;
 }
 scrolledwindow.config-aside {
@@ -322,7 +322,7 @@ label.config-fact {
 }
 label.config-fact-value {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 13px;
 }
 box.config-preview {
     padding: 12px;
@@ -356,7 +356,7 @@ box.crashed-page label.crashed-title {
 }
 box.crashed-page label.crashed-detail {
     font-family: monospace;
-    font-size: 12px;
+    font-size: 13px;
     opacity: 0.7;
 }
 
@@ -400,10 +400,7 @@ label.status-bubble {
    through, no pointer interaction. */
 label.activity-strip {
     font-family: monospace;
-    font-size: 12px;
-    /* Room above the ascenders: at the default line height the tops of tall glyphs
-       were clipped on a scaled desktop. */
-    line-height: 1.6;
+    font-size: 13px;
     background: alpha(@theme_bg_color, 0.85);
     color: @theme_fg_color;
     border-top: 1px solid alpha(@theme_fg_color, 0.15);
