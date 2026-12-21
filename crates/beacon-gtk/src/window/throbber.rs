@@ -34,6 +34,12 @@ fn sweep_end(elapsed_us: i64) -> i64 {
     (elapsed_us.max(0) / sweep + 1) * sweep
 }
 
+/// Elapsed time at which to stop when loading ends at frame clock time `now`, for a sweep
+/// that began at `started`. No tick yet means the first sweep has not begun to show.
+fn stop_point(started: Option<i64>, now: i64) -> i64 {
+    sweep_end(started.map_or(0, |started| now - started))
+}
+
 /// Column and row of `frame` in the sheet.
 fn cell_of(frame: u32) -> (u32, u32) {
     (frame % COLUMNS, frame / COLUMNS)
@@ -171,12 +177,20 @@ impl Throbber {
             return;
         }
         self.set_tooltip_text(loading.then_some("Loading"));
-        if !loading || imp.tick.borrow().is_some() {
-            // The running tick callback sees the change and stops at the end of its sweep.
+        if !loading {
+            // Fix the end now, not on the next tick: that tick may already be in the next sweep.
+            if imp.tick.borrow().is_some() && imp.stop_at.get().is_none() {
+                let now = self.frame_clock().map_or(0, |clock| clock.frame_time());
+                imp.stop_at.set(Some(stop_point(imp.started.get(), now)));
+            }
+            return;
+        }
+        // Loading again before the sweep ended: keep going.
+        imp.stop_at.set(None);
+        if imp.tick.borrow().is_some() {
             return;
         }
         imp.started.set(None);
-        imp.stop_at.set(None);
         imp.frame.set(0);
         let id = self.add_tick_callback(|obj, clock| {
             let imp = obj.imp();
@@ -184,13 +198,7 @@ impl Throbber {
             let started = imp.started.get().unwrap_or(now);
             imp.started.set(Some(started));
             let elapsed = now - started;
-            let stop_at = if imp.loading.get() {
-                None
-            } else {
-                Some(imp.stop_at.get().unwrap_or_else(|| sweep_end(elapsed)))
-            };
-            imp.stop_at.set(stop_at);
-            if stop_at.is_some_and(|end| elapsed >= end) {
+            if imp.stop_at.get().is_some_and(|end| elapsed >= end) {
                 imp.tick.take();
                 imp.stop_at.set(None);
                 obj.queue_draw();
@@ -232,6 +240,14 @@ mod tests {
         assert_eq!(sweep_end(4_200_000), 6_000_000);
         // Right on the boundary the next sweep has begun, so it runs too.
         assert_eq!(sweep_end(3_000_000), 6_000_000);
+    }
+
+    #[test]
+    fn the_stop_point_is_taken_when_loading_ends() {
+        // Ended 10 ms before the first sweep's end: that sweep is the last.
+        assert_eq!(stop_point(Some(1_000_000), 3_990_000), 3_000_000);
+        // Ended before the first tick: the whole first sweep still runs.
+        assert_eq!(stop_point(None, 5_000_000), 3_000_000);
     }
 
     #[test]
