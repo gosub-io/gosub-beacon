@@ -130,8 +130,11 @@ pub const LAYOUT: &[GroupSpec] = &[
         title: "DNS",
         simple: false,
         rows: &[
+            &["dns.mode"],
             &["dns.remote.nameservers"],
-            &["dns.remote.doh.enabled", "dns.remote.dot.enabled", "dns.remote.use_hosts_file"],
+            &["dns.remote.doh.url", "dns.remote.dot.server"],
+            &["dns.remote.bootstrap"],
+            &["dns.remote.fallback", "dns.remote.use_hosts_file"],
             &["dns.remote.timeout", "dns.remote.retries"],
             &["dns.cache.max_entries"],
             &["dns.cache.ttl.override.enabled", "dns.cache.ttl.override.seconds"],

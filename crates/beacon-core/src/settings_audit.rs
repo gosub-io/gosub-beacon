@@ -7,17 +7,6 @@ use std::path::{Path, PathBuf};
 
 /// Settings nothing reads yet. Wiring one up fails the test until it is taken off.
 const UNWIRED: &[&str] = &[
-    "dns.cache.max_entries",
-    "dns.cache.ttl.override.enabled",
-    "dns.cache.ttl.override.seconds",
-    "dns.local.enabled",
-    "dns.local.table",
-    "dns.remote.doh.enabled",
-    "dns.remote.dot.enabled",
-    "dns.remote.nameservers",
-    "dns.remote.retries",
-    "dns.remote.timeout",
-    "dns.remote.use_hosts_file",
     "net.http.max_redirects",
     "net.http.http2_enabled",
     "net.http.http3_enabled",

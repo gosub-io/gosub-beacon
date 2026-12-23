@@ -25,7 +25,7 @@ use gosub_engine::net::protocols::known_hosts::{key_for, CertPin, InMemoryKnownH
 use gosub_engine::places::SqlitePlaces;
 use gosub_engine::storage::{InMemorySessionStore, PartitionPolicy, SqliteLocalStore, StorageService};
 use gosub_engine::tab::TabHandle;
-use gosub_engine::zone::{Zone, ZoneConfig, ZoneId, ZoneServices};
+use gosub_engine::zone::{DnsCache, Zone, ZoneConfig, ZoneId, ZoneServices};
 use gosub_engine::GosubEngine;
 use gosub_render_pipeline::render::DefaultCompositor;
 use tokio::runtime::Runtime;
@@ -271,6 +271,7 @@ impl<C: BeaconConfig> BrowserEngine<C> {
                 cookie_jar: private_jar.clone(),
                 partition_policy: PartitionPolicy::None,
                 places: None,
+                dns_cache: DnsCache::Off,
             }
         } else {
             let store: CookieStoreHandle = SqliteCookieStore::open(data_dir.join(Store::Cookies.file_name()), Some(key(Store::Cookies)?))
@@ -302,6 +303,7 @@ impl<C: BeaconConfig> BrowserEngine<C> {
                 cookie_jar: None,
                 partition_policy: PartitionPolicy::None,
                 places: Some(places.clone()),
+                dns_cache: DnsCache::Shared,
             }
         };
 
