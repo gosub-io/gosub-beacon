@@ -11,6 +11,12 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant unmaintained
     "RUSTSEC-2026-0371", # zvariant_derive unmaintained
     "RUSTSEC-2026-0372", # zbus_names unmaintained
+    # keyring's Secret Service backend needs zbus 4, and none of these is fixed there: another
+    # program of the same user can end the connection to the keychain or make us panic. eframe's
+    # zbus 5 has the fixes. Drop these when keyring moves off zbus 4.
+    "RUSTSEC-2026-0724", # zbus: a message with an unknown header field ends the connection
+    "RUSTSEC-2026-0740", # zbus: an invalid message ends the connection
+    "RUSTSEC-2026-0741", # zvariant: panic on a structure with too few fields
     # `chrono` is unmaintained and no release fixes that. Beacon does not use it; it comes in
     # through gosub_engine and gosub-sonar, and the engine ignores this advisory too. Drop this
     # when they move off it.
