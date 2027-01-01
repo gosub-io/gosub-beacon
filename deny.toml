@@ -17,6 +17,9 @@ ignore = [
     "RUSTSEC-2026-0724", # zbus: a message with an unknown header field ends the connection
     "RUSTSEC-2026-0740", # zbus: an invalid message ends the connection
     "RUSTSEC-2026-0741", # zvariant: panic on a structure with too few fields
+    # Also not fixed in zbus 4, but it needs a D-Bus service that adds or removes objects. keyring
+    # is only a client. Drop it with the three above.
+    "RUSTSEC-2026-0752", # zbus: a service can deadlock
     # `chrono` is unmaintained and no release fixes that. Beacon does not use it; it comes in
     # through gosub_engine and gosub-sonar, and the engine ignores this advisory too. Drop this
     # when they move off it.
