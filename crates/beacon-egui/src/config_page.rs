@@ -245,8 +245,8 @@ fn show_providers(ui: &mut egui::Ui, config: &Config) -> Option<Edit> {
         if ui.radio(used, egui::RichText::new(provider.name).size(TEXT)).clicked() && !used {
             edit = Some(Edit::Provider(provider));
         }
-        let about = format!("{} Privacy policy: {}", provider.about, provider.privacy_policy);
-        ui.add(egui::Label::new(egui::RichText::new(about).size(SMALL).weak()).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(provider.about).size(SMALL).weak()).wrap());
+        ui.hyperlink_to(egui::RichText::new("Privacy policy").size(SMALL), provider.privacy_policy);
     }
     edit
 }

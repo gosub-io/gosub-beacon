@@ -518,15 +518,16 @@ impl Page {
             if used {
                 item.add_css_class("current");
             }
-            let about = format!("{} Privacy policy: {}", provider.about, provider.privacy_policy);
-            let about = gtk4::Label::new(Some(&about));
+            let about = gtk4::Label::new(Some(provider.about));
             about.set_xalign(0.0);
             about.set_wrap(true);
             about.set_wrap_mode(pango::WrapMode::WordChar);
             about.set_max_width_chars(36);
-            about.set_selectable(true);
             about.add_css_class("config-choice");
             item.append(&about);
+            let policy = gtk4::LinkButton::with_label(provider.privacy_policy, "Privacy policy");
+            policy.set_halign(gtk4::Align::Start);
+            item.append(&policy);
             section.append(&item);
         }
         section
@@ -1389,6 +1390,11 @@ mod tests {
             settle();
             assert!(buttons().iter().all(|b| b.label().unwrap() == "Use"), "none until one is picked");
             assert_eq!(buttons().len(), settings_dns::PROVIDERS.len());
+            let mut policies: Vec<gtk4::LinkButton> = Vec::new();
+            all(page.detail.upcast_ref(), &mut policies);
+            let policies: Vec<_> = policies.iter().map(|l| l.uri().to_string()).collect();
+            let expected: Vec<_> = settings_dns::PROVIDERS.iter().map(|p| p.privacy_policy).collect();
+            assert_eq!(policies, expected);
 
             buttons()[1].emit_clicked();
             settle();
