@@ -307,8 +307,9 @@ pub unsafe extern "C" fn beacon_setting_float_range(browser: *mut BeaconBrowser,
 /// Write `value` to `key`, typed by the key's own schema: `"true"`, `"8080"`, `"left"`, and
 /// for a byte size a unit as well (`"10 MiB"`, `"1gb"`).
 ///
-/// False when the key is unknown, the value is outside its constraint, or the store
-/// refused the write — a shell should put the editor back rather than assume it landed.
+/// False when the key is unknown, the value is outside its constraint, the engine cannot
+/// use it (a `dns.*` value), or the store refused the write — a shell should put the editor
+/// back rather than assume it landed.
 /// Writing the default removes the override, so the stored profile only holds real changes.
 ///
 /// Some settings are read once (see [`beacon_setting_needs_restart`]), so a write to them

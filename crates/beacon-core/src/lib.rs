@@ -32,6 +32,7 @@ pub mod session;
 pub mod settings;
 #[cfg(test)]
 mod settings_audit;
+pub mod settings_dns;
 pub mod settings_layout;
 pub mod source_page;
 pub mod startup;

@@ -16,6 +16,7 @@ gemini = ["gosub_engine/gemini"]
 
 [dependencies]
 gosub_config.workspace = true
+gosub_dns.workspace = true
 gosub_engine.workspace = true
 gosub_render_pipeline.workspace = true
 gosub_shared.workspace = true

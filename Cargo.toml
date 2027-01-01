@@ -24,6 +24,8 @@ gosub_engine = { path = "../gosub-engine/crates/gosub_engine", default-features 
 ] }
 # The settings schema types gosub_engine does not re-export (kinds, choices, byte sizes).
 gosub_config = { path = "../gosub-engine/crates/gosub_config" }
+# What the engine makes of the `dns.*` settings, which gosub_engine does not re-export.
+gosub_dns = { path = "../gosub-engine/crates/gosub_dns" }
 gosub_render_pipeline = { path = "../gosub-engine/crates/gosub_render_pipeline" }
 gosub_shared = { path = "../gosub-engine/crates/gosub_shared" }
 gosub_renderer_skia = { path = "../gosub-engine/crates/gosub_renderer_skia" }

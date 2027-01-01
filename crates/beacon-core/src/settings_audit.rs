@@ -82,6 +82,7 @@ const UNWIRED: &[&str] = &[
 /// name: `beacon-ffi/src/settings.rs` is a reader.
 const SCHEMA_FILES: &[&str] = &[
     "beacon-core/src/settings.rs",
+    "beacon-core/src/settings_dns.rs",
     "beacon-core/src/settings_layout.rs",
     "beacon-core/src/settings_audit.rs",
     "beacon-gtk/src/window/config_page.rs",
