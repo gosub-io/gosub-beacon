@@ -11,6 +11,7 @@
 //! the store.
 
 use beacon_core::settings::{self, font_preview, parse_color, parse_size, SettingKind, SettingRow};
+use beacon_core::settings_dns;
 use beacon_core::settings_layout::{self, section};
 use gosub_engine::{Config, Setting, SettingInfo};
 use gtk4::prelude::*;
@@ -46,6 +47,8 @@ struct Page {
 struct Row {
     widget: gtk4::ListBoxRow,
     key: String,
+    /// The value column's control, greyed out while the chosen DNS mode does not use the key.
+    editor: Widget,
     /// Puts a value in the line's editor and the store; false when the store refuses it.
     apply: Rc<dyn Fn(&Setting) -> bool>,
 }
@@ -254,6 +257,14 @@ impl Page {
         }
     }
 
+    /// Grey out the editors of the settings the chosen DNS mode does not use. Their lines
+    /// stay, so a value set for another mode can be read.
+    fn grey_out_unused(&self) {
+        for row in self.rows.borrow().iter() {
+            row.editor.set_sensitive(settings_dns::unused(&self.config, &row.key).is_none());
+        }
+    }
+
     /// One line of the table: key (its label in the simple view) with its badges, editor,
     /// type, reset.
     fn build_row(self: &Rc<Self>, setting: SettingRow, filter: &str, simple: bool) -> Row {
@@ -368,12 +379,22 @@ impl Page {
                 if let Some(special) = special.upgrade() {
                     special.set_text(info.special_name(&value).unwrap_or(""));
                 }
+                if info.key == settings_dns::MODE {
+                    page.grey_out_unused();
+                }
+                // The panel shows more than its own key's value for the `dns.*` settings:
+                // whether the mode uses it, and the provider.
+                let shown = page
+                    .selected
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|key| key == info.key || (key.starts_with("dns.") && info.key.starts_with("dns.")));
                 // Later: the edit may come from a widget in the line or the panel being rebuilt.
                 if !modified && page.modified_only.is_active() {
                     // Back to its default, the key no longer passes "Modified only".
                     let page = Rc::downgrade(&page);
                     glib::idle_add_local_once(move || with(&page, |page| page.populate()));
-                } else if page.selected.borrow().as_deref() == Some(info.key.as_str()) {
+                } else if shown {
                     let page = Rc::downgrade(&page);
                     glib::idle_add_local_once(move || with(&page, |page| page.show_detail()));
                 }
@@ -384,8 +405,9 @@ impl Page {
         let (editor, set_editor_value) = if is_list(&info) {
             self.list_summary(&widget, &current)
         } else {
-            build_editor(&info, &current, on_change.clone())
+            build_editor(&info, &current, on_change.clone(), self.check(&info.key))
         };
+        editor.set_sensitive(settings_dns::unused(&self.config, &info.key).is_none());
         editor.set_valign(gtk4::Align::Center);
         value_column.append(&editor);
         if let Some(unit) = &info.unit {
@@ -428,8 +450,86 @@ impl Page {
         Row {
             widget,
             key: info.key,
+            editor,
             apply,
         }
+    }
+
+    /// What is wrong with a text as the value of `key`, for its editor to mark as it is typed.
+    /// `None` for a key that is only checked when it is stored.
+    fn check(&self, key: &str) -> Option<Check> {
+        let (config, key) = (self.config.clone(), key.to_string());
+        settings_dns::checked(&key).then(|| Rc::new(move |text: &str| settings::problem(&config, &key, text)) as Check)
+    }
+
+    /// The providers of the chosen DNS mode, the one in use marked, each with a button that
+    /// fills in its server and addresses.
+    fn providers(self: &Rc<Self>) -> gtk4::Box {
+        let chosen = settings_dns::chosen(&self.config);
+        let section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let heading = gtk4::Label::new(Some(match chosen {
+            settings_dns::Chosen::Custom => "Provider (now a server of your own)",
+            _ => "Provider",
+        }));
+        heading.add_css_class("config-fact");
+        heading.set_xalign(0.0);
+        section.append(&heading);
+        for provider in settings_dns::PROVIDERS {
+            let used = chosen == settings_dns::Chosen::Provider(provider);
+            let item = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            item.add_css_class("config-choice-item");
+            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let name = gtk4::Label::new(Some(provider.name));
+            name.add_css_class("config-choice-name");
+            name.set_xalign(0.0);
+            name.set_hexpand(true);
+            line.append(&name);
+            let button = gtk4::Button::with_label(if used { "In use" } else { "Use" });
+            button.set_sensitive(!used);
+            button.connect_clicked({
+                let values = settings_dns::provider_settings(&self.config, provider);
+                let page = Rc::downgrade(self);
+                move |_| {
+                    let Some(page) = page.upgrade() else {
+                        return;
+                    };
+                    let mut unlisted = false;
+                    for (key, value) in &values {
+                        // Through its line where there is one, so the editor there shows the value.
+                        let line = page.rows.borrow().iter().find(|r| r.key == *key).map(|r| r.apply.clone());
+                        match line {
+                            Some(apply) => apply(value),
+                            None => {
+                                unlisted = true;
+                                settings::set(&page.config, key, value.clone())
+                            }
+                        };
+                    }
+                    if unlisted {
+                        // The value may have put the key on the list ("Modified only"). Later:
+                        // this rebuilds the panel the button is in.
+                        let page = Rc::downgrade(&page);
+                        glib::idle_add_local_once(move || with(&page, |page| page.populate()));
+                    }
+                }
+            });
+            line.append(&button);
+            item.append(&line);
+            if used {
+                item.add_css_class("current");
+            }
+            let about = format!("{} Privacy policy: {}", provider.about, provider.privacy_policy);
+            let about = gtk4::Label::new(Some(&about));
+            about.set_xalign(0.0);
+            about.set_wrap(true);
+            about.set_wrap_mode(pango::WrapMode::WordChar);
+            about.set_max_width_chars(36);
+            about.set_selectable(true);
+            about.add_css_class("config-choice");
+            item.append(&about);
+            section.append(&item);
+        }
+        section
     }
 
     /// A list's value column: its items in one line, and a button that opens the list in
@@ -461,7 +561,7 @@ impl Page {
     }
 
     /// Fill the panel with the selected key, or a hint when nothing is selected.
-    fn show_detail(&self) {
+    fn show_detail(self: &Rc<Self>) {
         // Removing the focused widget leaves GTK pointing at a dead one. Let go of it first,
         // and come back to the add field when that is where it was.
         let root = self.detail.root();
@@ -480,7 +580,7 @@ impl Page {
         }
     }
 
-    fn show_detail_content(&self) {
+    fn show_detail_content(self: &Rc<Self>) {
         while let Some(child) = self.detail.first_child() {
             self.detail.remove(&child);
         }
@@ -511,6 +611,10 @@ impl Page {
         key.set_selectable(true);
         self.detail.append(&key);
         self.detail.append(&text(&row.info.description, "config-desc"));
+        let unused = settings_dns::unused(&self.config, &row.info.key);
+        if let Some(unused) = &unused {
+            self.detail.append(&text(unused, "config-unused"));
+        }
 
         let with_unit = |value: &Setting| {
             let mut shown = if is_list(&row.info) {
@@ -556,11 +660,16 @@ impl Page {
         self.detail.append(&grid);
 
         let apply = self.rows.borrow().iter().find(|r| r.key == row.info.key).map(|r| r.apply.clone());
+        if row.info.key == settings_dns::MODE && settings_dns::takes_provider(&self.config) {
+            self.detail.append(&self.providers());
+        }
         if let Some(choices) = row.choices() {
             self.detail.append(&self.choices(&row, choices));
         }
         if let (true, Setting::Map(items), Some(apply)) = (is_list(&row.info), &row.current, &apply) {
-            self.detail.append(&list_editor(items, apply.clone()));
+            let editor = list_editor(items, apply.clone(), self.check(&row.info.key));
+            editor.set_sensitive(unused.is_none());
+            self.detail.append(&editor);
         }
 
         if let Some((family, px)) = font_preview(&self.config, &row.info.key) {
@@ -641,9 +750,23 @@ impl Page {
     }
 }
 
+/// What is wrong with a text as a setting's value, or `None`.
+type Check = Rc<dyn Fn(&str) -> Option<String>>;
+
+/// Mark `entry` as wrong, `problem` in its tooltip, or take the mark off.
+fn mark(entry: &gtk4::Entry, problem: Option<String>) {
+    if problem.is_some() {
+        entry.add_css_class("error");
+    } else {
+        entry.remove_css_class("error");
+    }
+    entry.set_tooltip_text(problem.as_deref());
+}
+
 /// The panel's editor for a list: an entry per item with move and remove buttons, and an
-/// entry that adds one. Each change goes to the store through `apply` at once.
-fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>) -> gtk4::Box {
+/// entry that adds one. Each change goes to the store through `apply` at once; an item that
+/// `check` finds wrong is marked while it is typed.
+fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>, check: Option<Check>) -> gtk4::Box {
     let section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     let heading = gtk4::Label::new(Some(&format!("Items · {}", items.len())));
     heading.add_css_class("config-fact");
@@ -665,6 +788,19 @@ fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>) -> gtk4::B
         }
     };
     let commit = Rc::new(commit);
+    let mark_typed = Rc::new({
+        let items = items.clone();
+        move |edit: ListEdit, entry: &gtk4::Entry| {
+            let Some(check) = &check else {
+                return;
+            };
+            match edit_list(&items, edit) {
+                Some(next) => mark(entry, check(&next.join(","))),
+                None if entry.text().trim().is_empty() => mark(entry, None),
+                None => mark(entry, Some("An item cannot hold a comma.".to_string())),
+            }
+        }
+    });
     let count = items.len();
     for (i, item) in items.iter().enumerate() {
         let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
@@ -675,6 +811,10 @@ fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>) -> gtk4::B
         entry.connect_activate({
             let commit = commit.clone();
             move |e| commit(ListEdit::Replace(i, e.text().to_string()), Some(e))
+        });
+        entry.connect_changed({
+            let mark_typed = mark_typed.clone();
+            move |e| mark_typed(ListEdit::Replace(i, e.text().to_string()), e)
         });
         line.append(&entry);
         for (icon, tip, edit, enabled) in [
@@ -704,6 +844,7 @@ fn list_editor(items: &[String], apply: Rc<dyn Fn(&Setting) -> bool>) -> gtk4::B
         let commit = commit.clone();
         move |e| commit(ListEdit::Add(e.text().to_string()), Some(e))
     });
+    entry.connect_changed(move |e| mark_typed(ListEdit::Add(e.text().to_string()), e));
     line.append(&entry);
     let add = gtk4::Button::from_icon_name("list-add-symbolic");
     add.set_tooltip_text(Some("Add"));
@@ -867,8 +1008,13 @@ type EditorSetter = Box<dyn Fn(&Setting)>;
 
 /// An editor widget for `info`'s type/kind/constraint, plus a setter that updates the
 /// widget without triggering `on_change` (used by reset). `on_change` answers whether the
-/// store took the value.
-fn build_editor(info: &SettingInfo, current: &Setting, on_change: Rc<dyn Fn(Setting) -> bool>) -> (Widget, EditorSetter) {
+/// store took the value; free text that `check` finds wrong is marked while it is typed.
+fn build_editor(
+    info: &SettingInfo,
+    current: &Setting,
+    on_change: Rc<dyn Fn(Setting) -> bool>,
+    check: Option<Check>,
+) -> (Widget, EditorSetter) {
     // Guard against the setter re-entering on_change through the widget's own signal.
     let suppress = Rc::new(std::cell::Cell::new(false));
     let row = SettingRow {
@@ -1080,6 +1226,9 @@ fn build_editor(info: &SettingInfo, current: &Setting, on_change: Rc<dyn Fn(Sett
             entry.set_text(&current.value_string());
             entry.set_hexpand(true);
             entry.set_width_chars(16);
+            if let Some(check) = check {
+                entry.connect_changed(move |e| mark(e, check(e.text().as_str())));
+            }
             let template = template.clone();
             let commit = Rc::new({
                 let suppress = suppress.clone();
@@ -1159,6 +1308,184 @@ mod tests {
             page.populate();
             let alive = old.iter().filter(|w| w.upgrade().is_some()).count();
             assert_eq!(alive, 0, "{alive} of {} old rows still alive", old.len());
+        });
+    }
+
+    /// The advanced view on `config`, and a way to find a key's line in it.
+    fn advanced(config: &Config) -> (Widget, Rc<Page>) {
+        let (root, page) = new_page(config.clone());
+        page.simple.set_active(false);
+        (root, page)
+    }
+
+    fn line(page: &Page, key: &str) -> Row {
+        let rows = page.rows.borrow();
+        let row = rows.iter().find(|r| r.key == key).unwrap();
+        Row {
+            widget: row.widget.clone(),
+            key: row.key.clone(),
+            editor: row.editor.clone(),
+            apply: row.apply.clone(),
+        }
+    }
+
+    /// Every widget of type `T` under `widget`.
+    fn all<T: IsA<Widget>>(widget: &Widget, out: &mut Vec<T>) {
+        if let Some(found) = widget.downcast_ref::<T>() {
+            out.push(found.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            all(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    fn settle() {
+        while glib::MainContext::default().iteration(false) {}
+    }
+
+    #[test]
+    fn a_dns_mode_greys_out_the_editors_it_does_not_use() {
+        with_gtk(|| {
+            let config = gosub_engine::default_settings();
+            let (_root, page) = advanced(&config);
+            let live = |key: &str| line(&page, key).editor.get_sensitive();
+            assert!(!live("dns.remote.doh.url") && !live("dns.remote.timeout") && !live("dns.remote.bootstrap"));
+            assert!(live("dns.local.table") && live("dns.cache.max_entries"));
+
+            assert!((line(&page, "dns.mode").apply)(&Setting::String("doh".into())));
+            assert!(live("dns.remote.doh.url") && live("dns.remote.timeout") && live("dns.remote.bootstrap"));
+            assert!(!live("dns.remote.dot.server") && !live("dns.remote.nameservers"));
+
+            // A line built while the mode is on, and the list editor in the panel.
+            page.populate();
+            assert!(live("dns.remote.doh.url") && !live("dns.remote.nameservers"));
+            page.list.select_row(Some(&line(&page, "dns.remote.nameservers").widget));
+            let add = find_named(page.detail.upcast_ref(), LIST_ADD).unwrap();
+            assert!(!add.is_sensitive());
+            page.list.select_row(Some(&line(&page, "dns.remote.bootstrap").widget));
+            let add = find_named(page.detail.upcast_ref(), LIST_ADD).unwrap();
+            assert!(add.is_sensitive());
+            settle();
+        });
+    }
+
+    #[test]
+    fn a_provider_fills_in_the_lines_it_sets() {
+        with_gtk(|| {
+            let config = gosub_engine::default_settings();
+            let (_root, page) = advanced(&config);
+            let buttons = || {
+                let mut found: Vec<gtk4::Button> = Vec::new();
+                all(page.detail.upcast_ref(), &mut found);
+                found.retain(|b| b.label().is_some_and(|l| l == "Use" || l == "In use"));
+                found
+            };
+            let mode = line(&page, "dns.mode");
+            page.list.select_row(Some(&mode.widget));
+            assert!(buttons().is_empty(), "system takes no provider");
+            assert!((mode.apply)(&Setting::String("dot".into())));
+            settle();
+            assert!(buttons().iter().all(|b| b.label().unwrap() == "Use"), "none until one is picked");
+            assert_eq!(buttons().len(), settings_dns::PROVIDERS.len());
+
+            buttons()[1].emit_clicked();
+            settle();
+            let provider = &settings_dns::PROVIDERS[1];
+            assert_eq!(settings_dns::chosen(&config), settings_dns::Chosen::Provider(provider));
+            let entry = line(&page, "dns.remote.dot.server").editor.downcast::<gtk4::Entry>().unwrap();
+            assert_eq!(entry.text(), config.get_string("dns.remote.dot.server"));
+            assert_eq!(buttons()[1].label().unwrap(), "In use");
+            assert_eq!(buttons()[0].label().unwrap(), "Use");
+        });
+    }
+
+    #[test]
+    fn a_provider_picked_with_its_lines_hidden_shows_as_in_use() {
+        with_gtk(|| {
+            for modified_only in [true, false] {
+                let config = gosub_engine::default_settings();
+                assert!(settings::set_text(&config, "dns.mode", "doh"));
+                let (_root, page) = advanced(&config);
+                if modified_only {
+                    page.modified_only.set_active(true);
+                } else {
+                    page.search.set_text("dns.mode");
+                }
+                settle();
+                page.populate();
+                let keys = || page.rows.borrow().iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+                assert_eq!(keys(), ["dns.mode"]);
+                page.list.select_row(Some(&line(&page, "dns.mode").widget));
+                let labels = || {
+                    let mut found: Vec<gtk4::Button> = Vec::new();
+                    all(page.detail.upcast_ref(), &mut found);
+                    found.retain(|b| b.label().is_some_and(|l| l == "Use" || l == "In use"));
+                    found
+                };
+                labels()[1].emit_clicked();
+                settle();
+                let shown: Vec<_> = labels().iter().map(|b| b.label().unwrap().to_string()).collect();
+                assert_eq!(shown, ["Use", "In use"]);
+                assert_eq!(keys().len(), if modified_only { 4 } else { 1 });
+            }
+        });
+    }
+
+    #[test]
+    fn a_refused_item_stays_marked_while_it_is_still_refused() {
+        with_gtk(|| {
+            let config = gosub_engine::default_settings();
+            assert!(settings::set_text(&config, "dns.mode", "doh"));
+            let (_root, page) = advanced(&config);
+            let add = |key: &str| {
+                page.list.select_row(Some(&line(&page, key).widget));
+                let add = find_named(page.detail.upcast_ref(), LIST_ADD).unwrap();
+                add.downcast::<gtk4::Entry>().unwrap()
+            };
+            let other = add("net.security.blocked_domains");
+            other.set_text("a,b");
+            other.emit_activate();
+            assert!(other.has_css_class("error"));
+            other.set_text("a,bc");
+            assert!(other.has_css_class("error"));
+
+            let dns = add("dns.remote.bootstrap");
+            dns.set_text("dns.example");
+            dns.set_text("192.0.2.1,x");
+            assert!(dns.has_css_class("error") && dns.tooltip_text().is_some());
+            dns.set_text("");
+            assert!(!dns.has_css_class("error"));
+            settle();
+        });
+    }
+
+    #[test]
+    fn a_wrong_dns_value_is_marked_while_it_is_typed() {
+        with_gtk(|| {
+            let config = gosub_engine::default_settings();
+            assert!(settings::set_text(&config, "dns.mode", "doh"));
+            let (_root, page) = advanced(&config);
+            let entry = line(&page, "dns.remote.doh.url").editor.downcast::<gtk4::Entry>().unwrap();
+            entry.set_text("http://dns.example/q");
+            assert!(entry.has_css_class("error"));
+            assert!(entry.tooltip_text().unwrap().contains("not an https URL"));
+            entry.emit_activate();
+            assert!(!config.is_overridden("dns.remote.doh.url"));
+            entry.set_text("https://dns.example/q");
+            assert!(!entry.has_css_class("error") && entry.tooltip_text().is_none());
+            entry.emit_activate();
+            assert_eq!(config.get_string("dns.remote.doh.url"), "https://dns.example/q");
+
+            page.list.select_row(Some(&line(&page, "dns.remote.bootstrap").widget));
+            let add = find_named(page.detail.upcast_ref(), LIST_ADD).unwrap();
+            let add = add.downcast::<gtk4::Entry>().unwrap();
+            add.set_text("dns.example");
+            assert!(add.has_css_class("error"));
+            add.set_text("192.0.2.1");
+            assert!(!add.has_css_class("error"));
+            settle();
         });
     }
 

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use beacon_core::settings::{self, parse_color, parse_size, SettingKind, SettingRow};
+use beacon_core::settings_dns::{self, Provider};
 use beacon_core::settings_layout::{self, Group};
 use gosub_engine::{Config, Constraint, Setting};
 
@@ -30,6 +31,7 @@ const CONTROL: f32 = if cfg!(target_os = "android") { 40.0 } else { 22.0 };
 enum Edit {
     Value(Setting),
     Text(String),
+    Provider(&'static Provider),
     Reset,
 }
 
@@ -111,7 +113,7 @@ impl ConfigView {
                     ui.label(egui::RichText::new(&group.title).size(TEXT * 1.15).strong());
                     for row in group.rows.iter().flatten() {
                         ui.separator();
-                        if let Some(asked) = show_row(ui, row, &mut self.drafts, resized) {
+                        if let Some(asked) = show_row(ui, &self.config, row, &mut self.drafts, resized) {
                             edit = Some((row.info.key.clone(), asked));
                         }
                     }
@@ -120,12 +122,20 @@ impl ConfigView {
         });
 
         if let Some((key, edit)) = edit {
+            let problem = match &edit {
+                Edit::Text(text) => settings::problem(&self.config, &key, text),
+                _ => None,
+            };
             let stored = match edit {
                 Edit::Value(value) => settings::set(&self.config, &key, value),
                 Edit::Text(text) => settings::set_text(&self.config, &key, &text),
+                Edit::Provider(provider) => settings_dns::use_provider(&self.config, provider),
                 Edit::Reset => settings::reset(&self.config, &key),
             };
-            self.refused = (!stored).then(|| format!("{key} was not changed: the value is not one it takes."));
+            self.refused = (!stored).then(|| {
+                let problem = problem.as_deref().unwrap_or("the value is not one it takes");
+                format!("{key} was not changed: {problem}.")
+            });
             self.groups = read(&self.config, &self.filter);
         }
     }
@@ -144,9 +154,14 @@ fn read(config: &Config, filter: &str) -> Vec<Group> {
 /// `dns.cache.ttl.override.enabled` and `.seconds` cut short to fit beside a type and a
 /// button read the same on a phone. `resized` says the list changed height since the last
 /// frame, as it does while the phone's keyboard slides in over it.
-fn show_row(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, String>, resized: bool) -> Option<Edit> {
+///
+/// The editor of a setting the chosen DNS mode does not use is greyed out, its value still
+/// readable.
+fn show_row(ui: &mut egui::Ui, config: &Config, row: &SettingRow, drafts: &mut HashMap<String, String>, resized: bool) -> Option<Edit> {
     let key = &row.info.key;
     let modified = row.is_modified();
+    let unused = settings_dns::unused(config, key);
+    let problem = drafts.get(key).and_then(|text| settings::problem(config, key, text));
     let mut edit = None;
 
     ui.horizontal_wrapped(|ui| {
@@ -193,20 +208,53 @@ fn show_row(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, St
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 // A tap on Reset also takes the focus from the field, which then hands in
                 // what was typed into it; the Reset is what was asked for.
-                let asked = show_editor(ui, row, drafts, resized);
+                let editor = |ui: &mut egui::Ui| show_editor(ui, row, drafts, resized, problem.is_some());
+                let asked = ui.add_enabled_ui(unused.is_none(), editor).inner;
                 edit = edit.take().or(asked);
             });
         });
     });
+    if let Some(problem) = &problem {
+        let problem = egui::RichText::new(problem).size(SMALL).color(ui.visuals().error_fg_color);
+        ui.add(egui::Label::new(problem).wrap());
+    }
+    if let Some(unused) = &unused {
+        ui.add(egui::Label::new(egui::RichText::new(unused).size(SMALL).italics()).wrap());
+    }
     if let Some(described) = row.choice_description(&row.current.value_string()) {
         ui.add(egui::Label::new(egui::RichText::new(described).size(SMALL).italics().weak()).wrap());
+    }
+    if key == settings_dns::MODE && settings_dns::takes_provider(config) {
+        edit = edit.or(show_providers(ui, config));
+    }
+    edit
+}
+
+/// The DNS providers, each with what to know about it, and the one in use marked. None is
+/// marked for a server typed by hand.
+fn show_providers(ui: &mut egui::Ui, config: &Config) -> Option<Edit> {
+    let chosen = settings_dns::chosen(config);
+    let mut edit = None;
+    let heading = match chosen {
+        settings_dns::Chosen::Custom => "Provider (now a server of your own)",
+        _ => "Provider",
+    };
+    ui.label(egui::RichText::new(heading).size(SMALL));
+    for provider in settings_dns::PROVIDERS {
+        let used = chosen == settings_dns::Chosen::Provider(provider);
+        if ui.radio(used, egui::RichText::new(provider.name).size(TEXT)).clicked() && !used {
+            edit = Some(Edit::Provider(provider));
+        }
+        let about = format!("{} Privacy policy: {}", provider.about, provider.privacy_policy);
+        ui.add(egui::Label::new(egui::RichText::new(about).size(SMALL).weak()).wrap());
     }
     edit
 }
 
 /// The control that changes `row`'s value: a check box, a list of its choices, a color
 /// button, or a field. A number's unit and the name of a special value (`off`) follow it.
-fn show_editor(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, String>, resized: bool) -> Option<Edit> {
+/// `wrong` says the text being typed is no value the setting takes.
+fn show_editor(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String, String>, resized: bool, wrong: bool) -> Option<Edit> {
     let key = &row.info.key;
     let mut edit = None;
     match (&row.info.default, &row.info.constraint, row.info.kind) {
@@ -244,7 +292,7 @@ fn show_editor(ui: &mut egui::Ui, row: &SettingRow, drafts: &mut HashMap<String,
             let mut text = drafts.get(key).cloned().unwrap_or_else(|| shown.clone());
             let width = ui.available_width().min(360.0);
             // Text that is no size is marked while it is typed; the store refuses it.
-            let wrong = row.info.kind == Some(SettingKind::Size) && parse_size(&text).is_none();
+            let wrong = wrong || row.info.kind == Some(SettingKind::Size) && parse_size(&text).is_none();
             let field = text_field_marked(ui, &mut text, "", width, wrong);
             if field.lost_focus() {
                 drafts.remove(key);

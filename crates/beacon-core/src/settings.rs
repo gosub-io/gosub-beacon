@@ -12,6 +12,8 @@
 
 use gosub_engine::{Config, Constraint, Setting, SettingInfo};
 
+use crate::settings_dns;
+
 pub use gosub_config::settings::{format_size, parse_color, parse_size, Choice, SettingKind, Special};
 
 /// One row of a settings editor: what the schema says about a key, and what it is set to.
@@ -175,9 +177,9 @@ pub fn parse_like(template: &Setting, text: &str) -> Setting {
 
 /// Store `value` under `key`, or remove the override when it equals the default.
 ///
-/// Returns false when the key is unknown, the value is outside the key's constraint, or
-/// the store refused the write — all of which an editor should show rather than pretend
-/// the edit landed.
+/// Returns false when the key is unknown, the value is outside the key's constraint, the
+/// engine could not use it ([`problem`]), or the store refused the write — all of which an
+/// editor should show rather than pretend the edit landed.
 pub fn set(config: &Config, key: &str, value: Setting) -> bool {
     let Some(info) = config.get_info(key) else {
         return false;
@@ -187,6 +189,10 @@ pub fn set(config: &Config, key: &str, value: Setting) -> bool {
             log::warn!("settings: {key} rejected: {value} is not {constraint}");
             return false;
         }
+    }
+    if let Some(problem) = settings_dns::problem(config, key, &value) {
+        log::warn!("settings: {key} rejected: {problem}");
+        return false;
     }
 
     let result = if value == info.default {
@@ -199,6 +205,14 @@ pub fn set(config: &Config, key: &str, value: Setting) -> bool {
         return false;
     }
     true
+}
+
+/// What the engine says is wrong with `text` as the value of `key`, for an editor to show
+/// while it is typed. Only the `dns.*` settings have such a check; what the schema's
+/// constraint refuses is not reported here.
+pub fn problem(config: &Config, key: &str, text: &str) -> Option<String> {
+    let info = config.get_info(key)?;
+    settings_dns::problem(config, key, &parse_like(&info.default, text))
 }
 
 /// Store the text form of a value, typed by the key's schema. What an editor's text box,
