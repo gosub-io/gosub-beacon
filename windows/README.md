@@ -81,8 +81,8 @@ where the schema restricts the value to literal choices, a text field otherwise 
 accepted range beside it. Modified keys are bold and get a working Reset.
 
 A write can be refused for an unknown key, a value outside its constraint or one the engine
-cannot use, so every commit checks the return and reverts the editor on false; the status line
-says why. Settings under `net.*` are read once when
+cannot use, so every commit checks the return and reverts the editor on false. The status line
+says it was refused, and why where that is known. Settings under `net.*` are read once when
 the engine starts, so changes take effect next launch; the window says so.
 
 The `dns.*` settings the chosen DNS mode does not use are greyed out, with the reason. What is
