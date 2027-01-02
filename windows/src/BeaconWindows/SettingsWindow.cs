@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using Gosub.Beacon.Windows.Interop;
 
@@ -12,8 +14,8 @@ namespace Gosub.Beacon.Windows;
 /// the presentation to the shell: a checkbox for a bool, a popup where the schema restricts
 /// the value to literal choices, a text field otherwise with the accepted range beside it.
 ///
-/// A write can be refused for an unknown key or a value outside its constraint, so every
-/// commit checks the return and reverts the editor on false.
+/// A write can be refused for an unknown key, a value outside its constraint or one the
+/// engine cannot use, so every commit checks the return and reverts the editor on false.
 /// </summary>
 internal sealed class SettingsWindow : Window
 {
@@ -134,9 +136,19 @@ internal sealed class SettingsWindow : Window
         Grid.SetColumn(left, 0);
         grid.Children.Add(left);
 
-        var editor = BuildEditor(row);
-        Grid.SetColumn(editor, 1);
-        grid.Children.Add(editor);
+        var right = new StackPanel();
+        var editor = BuildEditor(row, right);
+        // Greyed out, not hidden: a value set for another DNS mode can still be read.
+        editor.IsEnabled = row.Unused is null;
+        right.Children.Insert(0, editor);
+        if (row.Unused is { } unused)
+        {
+            right.Children.Add(Note(unused, Brushes.Black));
+        }
+
+        AddProviders(row, right);
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(right);
 
         var reset = new Button
         {
@@ -167,7 +179,80 @@ internal sealed class SettingsWindow : Window
         return grid;
     }
 
-    private FrameworkElement BuildEditor(SettingRow row)
+    private static TextBlock Note(string text, Brush color) => new()
+    {
+        Text = text,
+        Foreground = color,
+        FontSize = 11,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 2, 0, 0),
+    };
+
+    /// <summary>
+    /// The DNS providers, each with what to know about it, and the one in use marked. None
+    /// is marked for a server typed by hand.
+    /// </summary>
+    private void AddProviders(SettingRow row, StackPanel panel)
+    {
+        if (row.Providers.Count == 0)
+        {
+            return;
+        }
+
+        var heading = _browser.DnsServerIsCustom ? "Provider (now a server of your own)" : "Provider";
+        panel.Children.Add(Note(heading, Brushes.Black));
+        foreach (var provider in row.Providers)
+        {
+            var radio = new RadioButton
+            {
+                Content = provider.Name,
+                IsChecked = provider.IsUsed,
+                // On release is too late: taking the focus stores the text field that had
+                // it, and the reload after that takes this button away.
+                ClickMode = ClickMode.Press,
+                Margin = new Thickness(0, 6, 0, 0),
+            };
+            radio.Click += (_, _) =>
+            {
+                var stored = _browser.UseDnsProvider(provider.Index);
+                // Either way: refused, the mark goes back to what is in use.
+                Reload();
+                _status.Text = stored
+                    ? $"DNS provider: {provider.Name}"
+                    : $"{row.Key} was not changed: the value is not one it takes.";
+            };
+            panel.Children.Add(radio);
+            panel.Children.Add(Note(provider.About, Brushes.Gray));
+
+            if (!Uri.TryCreate(provider.PrivacyPolicy, UriKind.Absolute, out var policy))
+            {
+                continue;
+            }
+
+            var link = new Hyperlink(new Run("Privacy policy")) { NavigateUri = policy };
+            link.RequestNavigate += (_, e) =>
+            {
+                // To the default browser, as the link in the About window.
+                try
+                {
+                    Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"could not open {e.Uri}: {ex.Message}");
+                }
+
+                e.Handled = true;
+            };
+            panel.Children.Add(new TextBlock(link) { FontSize = 11, ToolTip = provider.PrivacyPolicy });
+        }
+    }
+
+    /// <summary>
+    /// The control that changes the value. A text field adds a line to
+    /// <paramref name="panel"/> for what is wrong with the text being typed.
+    /// </summary>
+    private FrameworkElement BuildEditor(SettingRow row, StackPanel panel)
     {
         // A restricted set of literal choices means a popup, whatever the underlying type.
         if (row.Choices.Count > 0)
@@ -213,6 +298,31 @@ internal sealed class SettingsWindow : Window
             FontFamily = row.Type == BeaconNative.SettingType.Map ? new FontFamily("Consolas") : SystemFonts.MessageFontFamily,
         };
 
+        if (row.Unused is not null && row.Value.Length > 0)
+        {
+            // A disabled field does not scroll to the rest of a long value.
+            box.ToolTip = row.Value;
+            ToolTipService.SetShowOnDisabled(box, true);
+        }
+
+        var wrong = Note(string.Empty, Brushes.Firebrick);
+        wrong.Visibility = Visibility.Collapsed;
+        panel.Children.Add(wrong);
+        box.TextChanged += (_, _) =>
+        {
+            var problem = _browser.SettingProblem(row.Key, box.Text);
+            wrong.Text = problem ?? string.Empty;
+            wrong.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+            if (problem is null)
+            {
+                box.ClearValue(ForegroundProperty);
+            }
+            else
+            {
+                box.Foreground = Brushes.Firebrick;
+            }
+        };
+
         // Commit on Enter or focus loss, not per keystroke: writes are typed by the key's
         // schema and a half-typed number is not a valid value.
         void CommitBox()
@@ -240,6 +350,7 @@ internal sealed class SettingsWindow : Window
     /// </summary>
     private void Commit(SettingRow row, string value, Action revert)
     {
+        var problem = _browser.SettingProblem(row.Key, value);
         if (_browser.SetSetting(row.Key, value))
         {
             Reload();
@@ -248,6 +359,12 @@ internal sealed class SettingsWindow : Window
         }
 
         revert();
+        if (problem is not null)
+        {
+            _status.Text = $"{row.Key} was not changed: {problem}.";
+            return;
+        }
+
         _status.Text = row.Constraint is { Length: > 0 } constraint
             ? $"\"{value}\" was refused for {row.Key}. Accepts: {constraint}"
             : $"\"{value}\" was refused for {row.Key}.";

@@ -679,6 +679,45 @@ internal static partial class BeaconNative
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool SettingReset(IntPtr browser, [MarshalAs(UnmanagedType.LPUTF8Str)] string key);
 
+    /// <summary>Why to grey the setting out: the chosen DNS mode does not use it. Or NULL.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_setting_unused")]
+    public static extern IntPtr SettingUnused(IntPtr browser, nuint index);
+
+    /// <summary>What the engine says is wrong with a text as the key's value, or NULL.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_setting_problem")]
+    public static extern IntPtr SettingProblem(IntPtr browser,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string key,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+
+    /// <summary>Non-zero for the DNS mode, while it takes a provider.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_setting_provider_count")]
+    public static extern nuint SettingProviderCount(IntPtr browser, nuint index);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_provider_name")]
+    public static extern IntPtr DnsProviderName(IntPtr browser, nuint provider);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_provider_about")]
+    public static extern IntPtr DnsProviderAbout(IntPtr browser, nuint provider);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_provider_privacy_policy")]
+    public static extern IntPtr DnsProviderPrivacyPolicy(IntPtr browser, nuint provider);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_provider_is_used")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool DnsProviderIsUsed(IntPtr browser, nuint provider);
+
+    /// <summary>Whether the chosen mode asks a server that is no provider's.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_dns_server_is_custom")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool DnsServerIsCustom(IntPtr browser);
+
+    /// <summary>
+    /// Point DNS at a provider. False when the mode takes none or the store refused a value.
+    /// </summary>
+    [DllImport(Lib, EntryPoint = "beacon_dns_provider_use")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool DnsProviderUse(IntPtr browser, nuint provider);
+
     // ── downloads ──────────────────────────────────────────────────────────────
 
     public enum DownloadState

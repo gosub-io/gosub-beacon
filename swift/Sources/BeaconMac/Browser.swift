@@ -461,11 +461,26 @@ final class Browser {
         let choices: [String]
         /// The bounds of a numeric setting, when the schema gives any.
         let bounds: (Int64, Int64)?
+        /// Why the setting does nothing now: the chosen DNS mode does not use it.
+        let unused: String?
+        /// The DNS providers to pick from here. Empty for every setting but the DNS mode.
+        let providers: [DnsProvider]
+        /// Whether DNS asks a server that is no provider's. Said above `providers`.
+        let serverIsCustom: Bool
+    }
+
+    struct DnsProvider {
+        let index: Int
+        let name: String
+        let about: String
+        let privacyPolicy: String
+        let isUsed: Bool
     }
 
     /// Settings whose key matches `filter`, sorted. An empty filter is everything.
     func settings(matching filter: String = "") -> [SettingRow] {
         let count = filter.withCString { beacon_settings_snapshot(handle, $0) }
+        let serverIsCustom = beacon_dns_server_is_custom(handle)
         return (0..<count).map { index in
             var low: Int64 = 0
             var high: Int64 = 0
@@ -480,7 +495,18 @@ final class Browser {
                 choices: (0..<beacon_setting_choice_count(handle, index)).map { choice in
                     takeString(beacon_setting_choice(handle, index, choice))
                 },
-                bounds: bounded ? (low, high) : nil
+                bounds: bounded ? (low, high) : nil,
+                unused: optionalString(beacon_setting_unused(handle, index)),
+                providers: (0..<beacon_setting_provider_count(handle, index)).map { provider in
+                    DnsProvider(
+                        index: provider,
+                        name: takeString(beacon_dns_provider_name(handle, provider)),
+                        about: takeString(beacon_dns_provider_about(handle, provider)),
+                        privacyPolicy: takeString(beacon_dns_provider_privacy_policy(handle, provider)),
+                        isUsed: beacon_dns_provider_is_used(handle, provider)
+                    )
+                },
+                serverIsCustom: serverIsCustom
             )
         }
     }
@@ -496,6 +522,15 @@ final class Browser {
     func resetSetting(_ key: String) -> Bool {
         key.withCString { beacon_setting_reset(handle, $0) }
     }
+
+    /// What the engine says is wrong with `text` as the value of `key`, to show while it is
+    /// typed. nil when it finds nothing.
+    func settingProblem(_ key: String, _ text: String) -> String? {
+        key.withCString { k in text.withCString { t in optionalString(beacon_setting_problem(handle, k, t)) } }
+    }
+
+    /// Point DNS at a provider. False when the store refused it.
+    func useDnsProvider(_ index: Int) -> Bool { beacon_dns_provider_use(handle, index) }
 
     /// One setting's current value, or nil when the engine has no such key.
     func setting(_ key: String) -> String? {

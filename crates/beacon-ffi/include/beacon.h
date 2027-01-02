@@ -715,6 +715,32 @@ bool beacon_setting_set(BeaconBrowser *browser, const char *key, const char *val
 /* Put a key back to its default, which means forgetting the override entirely. */
 bool beacon_setting_reset(BeaconBrowser *browser, const char *key);
 
+/* Why to grey the setting out: the chosen DNS mode does not use it. NULL when it is used.
+ * Keep its value readable: it is in force again once the mode is. */
+char *beacon_setting_unused(BeaconBrowser *browser, size_t index);
+/* What the engine says is wrong with `text` as the value of `key`, to show while it is
+ * typed, or NULL. Only the dns.* settings have such a check, and it does not cover the
+ * constraint: beacon_setting_set decides. */
+char *beacon_setting_problem(BeaconBrowser *browser, const char *key, const char *text);
+
+/* DNS providers to offer with a setting. 0 for every setting but the DNS mode, and for that
+ * one too while the mode takes no provider. They are numbered from 0, in alphabetical
+ * order. */
+size_t beacon_setting_provider_count(BeaconBrowser *browser, size_t index);
+char *beacon_dns_provider_name(BeaconBrowser *browser, size_t provider);
+/* What someone choosing it should know about its answers. */
+char *beacon_dns_provider_about(BeaconBrowser *browser, size_t provider);
+/* The address of its privacy policy, for a link. */
+char *beacon_dns_provider_privacy_policy(BeaconBrowser *browser, size_t provider);
+/* Whether the chosen mode asks this provider. False for all of them while no server is set,
+ * or one of the user's own; beacon_dns_server_is_custom tells those apart. */
+bool beacon_dns_provider_is_used(BeaconBrowser *browser, size_t provider);
+bool beacon_dns_server_is_custom(BeaconBrowser *browser);
+/* Point DNS at a provider: its server for both modes that take one, and its addresses. Take
+ * a new snapshot after it. False when there is no such provider, the chosen mode takes
+ * none, or the store refused a value. */
+bool beacon_dns_provider_use(BeaconBrowser *browser, size_t provider);
+
 /* The page a new tab opens on (useragent.general.homepage, or gosub://home). Ask rather
  * than hard-coding it, so the setting means the same thing in every frontend. Free with
  * beacon_string_free. */

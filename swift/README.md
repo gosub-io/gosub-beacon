@@ -198,6 +198,11 @@ Some settings (`net.*`) are read once when the engine starts, so a change may on
 effect next launch; the window says so. The GTK shell shows the same store as its
 `gosub://config` page.
 
+The `dns.*` settings the chosen DNS mode does not use are greyed out, with the reason. What is
+wrong with a value is shown while it is typed, and at the top when it is refused. With DoH or
+DoT chosen, `dns.mode` offers DNS providers; picking one fills in its server and addresses. The
+rules and the list of providers come over the ABI.
+
 ### Pickers
 
 The engine draws no pickers of its own. An `<input>` of type `color`, `date`, `time`,

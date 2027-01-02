@@ -23,7 +23,17 @@ internal readonly record struct SettingRow(
     BeaconNative.SettingType Type,
     bool IsModified,
     IReadOnlyList<string> Choices,
-    (long Lo, long Hi)? Range);
+    (long Lo, long Hi)? Range,
+    string? Unused,
+    IReadOnlyList<DnsProviderRow> Providers);
+
+/// <summary>A DNS provider to pick, with what to know about it.</summary>
+internal readonly record struct DnsProviderRow(
+    int Index,
+    string Name,
+    string About,
+    string PrivacyPolicy,
+    bool IsUsed);
 
 /// <summary>One download, running or finished.</summary>
 internal readonly record struct DownloadRow(
@@ -594,6 +604,19 @@ internal sealed class BeaconBrowser : IDisposable
                 ? (lo, hi)
                 : null;
 
+            var providerCount = (int)BeaconNative.SettingProviderCount(Handle, idx);
+            var providers = new List<DnsProviderRow>(providerCount);
+            for (var p = 0; p < providerCount; p++)
+            {
+                var provider = (nuint)p;
+                providers.Add(new DnsProviderRow(
+                    p,
+                    BeaconStrings.Take(BeaconNative.DnsProviderName(Handle, provider)) ?? string.Empty,
+                    BeaconStrings.Take(BeaconNative.DnsProviderAbout(Handle, provider)) ?? string.Empty,
+                    BeaconStrings.Take(BeaconNative.DnsProviderPrivacyPolicy(Handle, provider)) ?? string.Empty,
+                    BeaconNative.DnsProviderIsUsed(Handle, provider)));
+            }
+
             rows.Add(new SettingRow(
                 BeaconStrings.Take(BeaconNative.SettingKey(Handle, idx)) ?? string.Empty,
                 BeaconStrings.Take(BeaconNative.SettingDescription(Handle, idx)),
@@ -603,7 +626,9 @@ internal sealed class BeaconBrowser : IDisposable
                 BeaconNative.SettingTypeAt(Handle, idx),
                 BeaconNative.SettingIsModified(Handle, idx),
                 choices,
-                range));
+                range,
+                BeaconStrings.Take(BeaconNative.SettingUnused(Handle, idx)),
+                providers));
         }
 
         return rows;
@@ -617,6 +642,16 @@ internal sealed class BeaconBrowser : IDisposable
 
     /// <summary>Put a key back to its default, forgetting the override.</summary>
     public bool ResetSetting(string key) => BeaconNative.SettingReset(Handle, key);
+
+    /// <summary>What the engine says is wrong with a text as the key's value, or null.</summary>
+    public string? SettingProblem(string key, string text) =>
+        BeaconStrings.Take(BeaconNative.SettingProblem(Handle, key, text));
+
+    /// <summary>Whether the chosen DNS mode asks a server that is no provider's.</summary>
+    public bool DnsServerIsCustom => BeaconNative.DnsServerIsCustom(Handle);
+
+    /// <summary>Point DNS at a provider. False means the store refused it.</summary>
+    public bool UseDnsProvider(int provider) => BeaconNative.DnsProviderUse(Handle, (nuint)provider);
 
     // ── downloads ──────────────────────────────────────────────────────────────
 
