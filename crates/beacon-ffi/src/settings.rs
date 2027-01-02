@@ -14,7 +14,8 @@
 use std::ffi::c_char;
 
 use beacon_core::settings::{self, SettingKind};
-use gosub_engine::{Constraint, Setting};
+use beacon_core::settings_dns::{self, Chosen, Provider};
+use gosub_engine::{Config, Constraint, Setting};
 
 use crate::{to_c_string, to_str, BeaconBrowser};
 
@@ -52,6 +53,10 @@ fn type_of(setting: &Setting) -> BeaconSettingType {
         Setting::String(_) => BeaconSettingType::String,
         Setting::Map(_) => BeaconSettingType::Map,
     }
+}
+
+fn or_null(text: Option<String>) -> *mut c_char {
+    text.map_or(std::ptr::null_mut(), |text| to_c_string(&text))
 }
 
 /// Snapshot the settings whose key matches `filter`, sorted, and return how many.
@@ -337,6 +342,133 @@ pub unsafe extern "C" fn beacon_setting_reset(browser: *mut BeaconBrowser, key: 
     settings::reset(b.engine.settings(), key)
 }
 
+/// Why an editor greys the setting out: the chosen DNS mode does not use it. NULL when it is
+/// used. Keep its value readable: it is in force again once the mode is.
+///
+/// Free with [`crate::beacon_string_free`].
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_setting_unused(browser: *mut BeaconBrowser, index: usize) -> *mut c_char {
+    let b = browser!(browser, std::ptr::null_mut());
+    let Some(row) = b.settings.get(index) else {
+        return std::ptr::null_mut();
+    };
+    or_null(settings_dns::unused(b.engine.settings(), &row.info.key))
+}
+
+/// What the engine says is wrong with `text` as the value of `key`, to show while it is
+/// typed. NULL when it finds nothing. Only the `dns.*` settings have such a check, and it
+/// does not cover the setting's constraint: [`beacon_setting_set`] decides.
+///
+/// Free with [`crate::beacon_string_free`].
+///
+/// # Safety
+/// `browser` must be a live handle; `key` and `text` NUL-terminated or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn beacon_setting_problem(browser: *mut BeaconBrowser, key: *const c_char, text: *const c_char) -> *mut c_char {
+    let b = browser!(browser, std::ptr::null_mut());
+    let (Some(key), Some(text)) = (to_str(key), to_str(text)) else {
+        return std::ptr::null_mut();
+    };
+    or_null(settings::problem(b.engine.settings(), key, text))
+}
+
+/// How many DNS providers to offer with this setting. 0 for every setting but the DNS mode,
+/// and for that one too while the mode takes no provider.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_setting_provider_count(browser: *mut BeaconBrowser, index: usize) -> usize {
+    let b = browser!(browser, 0);
+    match b.settings.get(index) {
+        Some(row) => provider_count(b.engine.settings(), &row.info.key),
+        None => 0,
+    }
+}
+
+fn provider_count(config: &Config, key: &str) -> usize {
+    if key == settings_dns::MODE && settings_dns::takes_provider(config) {
+        settings_dns::PROVIDERS.len()
+    } else {
+        0
+    }
+}
+
+macro_rules! provider_string {
+    ($name:ident, $doc:literal, |$provider:ident| $value:expr) => {
+        #[doc = $doc]
+        ///
+        /// Free with [`crate::beacon_string_free`]; NULL when out of range.
+        ///
+        /// # Safety
+        /// `browser` must be a live handle from [`crate::beacon_new`].
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(browser: *mut BeaconBrowser, provider: usize) -> *mut c_char {
+            let _ = browser!(browser, std::ptr::null_mut());
+            match settings_dns::PROVIDERS.get(provider) {
+                Some($provider) => to_c_string($value),
+                None => std::ptr::null_mut(),
+            }
+        }
+    };
+}
+
+provider_string!(beacon_dns_provider_name, "The name of DNS provider `provider`.", |p| p.name);
+provider_string!(
+    beacon_dns_provider_about,
+    "What someone choosing the provider should know about its answers.",
+    |p| p.about
+);
+provider_string!(
+    beacon_dns_provider_privacy_policy,
+    "The address of the provider's privacy policy, for a link.",
+    |p| p.privacy_policy
+);
+
+/// Whether the chosen DNS mode asks this provider. False for all of them while no server is
+/// set, or one of the user's own.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_dns_provider_is_used(browser: *mut BeaconBrowser, provider: usize) -> bool {
+    let b = browser!(browser, false);
+    settings_dns::PROVIDERS
+        .get(provider)
+        .is_some_and(|provider| is_used(b.engine.settings(), provider))
+}
+
+fn is_used(config: &Config, provider: &Provider) -> bool {
+    matches!(settings_dns::chosen(config), Chosen::Provider(used) if used == provider)
+}
+
+/// Whether the chosen DNS mode asks a server that is no provider's.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_dns_server_is_custom(browser: *mut BeaconBrowser) -> bool {
+    let b = browser!(browser, false);
+    settings_dns::chosen(b.engine.settings()) == Chosen::Custom
+}
+
+/// Point DNS at a provider: its server for both modes that take one, and its addresses.
+/// Read the settings again after it. False when there is no such provider, the chosen mode
+/// takes none, or the store refused a value.
+///
+/// # Safety
+/// `browser` must be a live handle from [`crate::beacon_new`].
+#[no_mangle]
+pub unsafe extern "C" fn beacon_dns_provider_use(browser: *mut BeaconBrowser, provider: usize) -> bool {
+    let b = browser!(browser, false);
+    settings_dns::PROVIDERS
+        .get(provider)
+        .is_some_and(|provider| settings_dns::use_provider(b.engine.settings(), provider))
+}
+
 /// The page a new tab opens on: `useragent.general.homepage`, or `gosub://home` when it is
 /// unset. Free with [`crate::beacon_string_free`].
 ///
@@ -350,4 +482,68 @@ pub unsafe extern "C" fn beacon_homepage(browser: *mut BeaconBrowser) -> *mut c_
     let b = browser!(browser, std::ptr::null_mut());
     let homepage = b.engine.settings().get_string("useragent.general.homepage");
     to_c_string(if homepage.is_empty() { "gosub://home" } else { &homepage })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::beacon_string_free;
+    use std::ffi::{CStr, CString};
+
+    #[test]
+    fn providers_are_offered_at_the_mode_that_takes_one() {
+        let config = gosub_engine::default_settings();
+        for (mode, offered) in [
+            ("system", 0),
+            ("nameservers", 0),
+            ("doh", settings_dns::PROVIDERS.len()),
+            ("dot", settings_dns::PROVIDERS.len()),
+        ] {
+            assert!(settings::set_text(&config, settings_dns::MODE, mode));
+            assert_eq!(provider_count(&config, settings_dns::MODE), offered, "{mode}");
+            assert_eq!(provider_count(&config, "dns.remote.doh.url"), 0, "{mode}");
+        }
+    }
+
+    #[test]
+    fn one_provider_at_most_is_used() {
+        let config = gosub_engine::default_settings();
+        assert!(settings::set_text(&config, settings_dns::MODE, "doh"));
+        let used = || settings_dns::PROVIDERS.iter().filter(|p| is_used(&config, p)).count();
+        assert_eq!(used(), 0);
+        assert!(settings_dns::use_provider(&config, &settings_dns::PROVIDERS[1]));
+        assert!(is_used(&config, &settings_dns::PROVIDERS[1]));
+        assert_eq!(used(), 1);
+        assert!(settings::set_text(&config, "dns.remote.doh.url", "https://dns.example/q"));
+        assert_eq!(used(), 0);
+    }
+
+    #[test]
+    fn an_absent_text_is_null_and_a_present_one_the_callers() {
+        assert!(or_null(None).is_null());
+        let text = or_null(Some("wrong".into()));
+        // SAFETY: `text` is a string this library handed out, freed once.
+        unsafe {
+            assert_eq!(CStr::from_ptr(text).to_str(), Ok("wrong"));
+            beacon_string_free(text);
+        }
+    }
+
+    #[test]
+    fn no_browser_is_answered_with_nothing() {
+        let none = std::ptr::null_mut();
+        let text = CString::new("dns.mode").unwrap();
+        // SAFETY: every one of them takes a NULL browser.
+        unsafe {
+            assert!(beacon_setting_unused(none, 0).is_null());
+            assert!(beacon_setting_problem(none, text.as_ptr(), text.as_ptr()).is_null());
+            assert_eq!(beacon_setting_provider_count(none, 0), 0);
+            assert!(beacon_dns_provider_name(none, 0).is_null());
+            assert!(beacon_dns_provider_about(none, 0).is_null());
+            assert!(beacon_dns_provider_privacy_policy(none, 0).is_null());
+            assert!(!beacon_dns_provider_is_used(none, 0));
+            assert!(!beacon_dns_server_is_custom(none));
+            assert!(!beacon_dns_provider_use(none, 0));
+        }
+    }
 }

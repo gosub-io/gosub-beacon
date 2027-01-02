@@ -849,6 +849,78 @@ int main(void) {
     CHECK(name && strcmp(name, "off") == 0, "a special value has a name (%s)", name ? name : "null");
     beacon_string_free(name);
 
+    /* ── DNS settings by mode ──────────────────────────────────────────── */
+    printf("\ndns settings\n");
+    const char *doh_url = "dns.remote.doh.url";
+    /* The profile is kept between runs. */
+    beacon_setting_reset(browser, "dns.mode");
+    beacon_setting_reset(browser, doh_url);
+    beacon_setting_reset(browser, "dns.remote.dot.server");
+    beacon_setting_reset(browser, "dns.remote.bootstrap");
+
+    CHECK(beacon_settings_snapshot(browser, doh_url) == 1, "the DoH URL is a setting");
+    char *unused = beacon_setting_unused(browser, 0);
+    CHECK(unused != NULL && unused[0] != '\0', "which the default mode does not use (%s)", unused ? unused : "null");
+    beacon_string_free(unused);
+    CHECK(beacon_setting_unused(browser, 1) == NULL, "one past the last setting gives no reason");
+    CHECK(beacon_setting_provider_count(browser, 0) == 0, "a setting other than the mode offers no providers");
+    beacon_settings_snapshot(browser, "dns.mode");
+    CHECK(beacon_setting_unused(browser, 0) == NULL, "the mode itself is always used");
+    CHECK(beacon_setting_provider_count(browser, 0) == 0, "and offers no providers while it takes none");
+    CHECK(!beacon_dns_provider_use(browser, 0), "so none can be picked");
+
+    CHECK(beacon_setting_set(browser, "dns.mode", "doh"), "the mode can be DoH");
+    beacon_settings_snapshot(browser, doh_url);
+    CHECK(beacon_setting_unused(browser, 0) == NULL, "which uses the DoH URL");
+
+    char *problem = beacon_setting_problem(browser, doh_url, "http://dns.example/q");
+    CHECK(problem != NULL && problem[0] != '\0', "a wrong URL says what is wrong (%s)", problem ? problem : "null");
+    beacon_string_free(problem);
+    CHECK(!beacon_setting_set(browser, doh_url, "http://dns.example/q"), "and is refused");
+    CHECK(beacon_setting_problem(browser, doh_url, "https://dns.example/q") == NULL, "a right one has no problem");
+    CHECK(beacon_setting_problem(browser, doh_url, "") == NULL, "nor has an empty one");
+    CHECK(beacon_setting_problem(browser, "no.such.setting.at.all", "1") == NULL, "nor an unknown key");
+    CHECK(beacon_setting_problem(browser, NULL, "1") == NULL && beacon_setting_problem(browser, doh_url, NULL) == NULL,
+          "NULL has no problem either");
+    CHECK(beacon_setting_problem(browser, doh_url, "\xff\xfe") == NULL && !beacon_setting_set(browser, doh_url, "\xff\xfe"),
+          "text that is not UTF-8 is not judged, and refused");
+
+    beacon_settings_snapshot(browser, "dns.mode");
+    size_t providers = beacon_setting_provider_count(browser, 0);
+    CHECK(providers > 1, "DoH offers providers (%zu)", providers);
+    CHECK(beacon_setting_provider_count(browser, 1) == 0, "one past the last setting offers none");
+    for (size_t i = 0; i < providers; i++) {
+        char *provider = beacon_dns_provider_name(browser, i);
+        char *about = beacon_dns_provider_about(browser, i);
+        char *policy = beacon_dns_provider_privacy_policy(browser, i);
+        CHECK(provider && provider[0] && about && about[0] && policy && strncmp(policy, "https://", 8) == 0,
+              "a provider has a name, a note and a privacy policy (%s)", provider ? provider : "null");
+        beacon_string_free(provider);
+        beacon_string_free(about);
+        beacon_string_free(policy);
+        CHECK(!beacon_dns_provider_is_used(browser, i), "and is not picked for the user");
+    }
+    CHECK(!beacon_dns_server_is_custom(browser), "no server is nobody's own");
+    CHECK(beacon_dns_provider_name(browser, providers) == NULL && beacon_dns_provider_about(browser, providers) == NULL &&
+              beacon_dns_provider_privacy_policy(browser, providers) == NULL,
+          "one past the last provider is NULL");
+    CHECK(!beacon_dns_provider_is_used(browser, providers) && !beacon_dns_provider_use(browser, providers),
+          "and can neither be used nor picked");
+
+    CHECK(beacon_dns_provider_use(browser, 1), "a provider can be picked");
+    CHECK(beacon_dns_provider_is_used(browser, 1) && !beacon_dns_provider_is_used(browser, 0), "and is the one in use");
+    beacon_settings_snapshot(browser, doh_url);
+    char *server = beacon_setting_value(browser, 0);
+    CHECK(server && strncmp(server, "https://", 8) == 0, "its server is filled in (%s)", server ? server : "null");
+    beacon_string_free(server);
+    CHECK(beacon_setting_set(browser, doh_url, "https://dns.example/q"), "the server can be edited after");
+    CHECK(beacon_dns_server_is_custom(browser) && !beacon_dns_provider_is_used(browser, 1), "which makes it the user's own");
+
+    beacon_setting_reset(browser, "dns.mode");
+    beacon_setting_reset(browser, doh_url);
+    beacon_setting_reset(browser, "dns.remote.dot.server");
+    beacon_setting_reset(browser, "dns.remote.bootstrap");
+
     char *homepage = beacon_homepage(browser);
     CHECK(homepage != NULL && homepage[0] != '\0', "there is a homepage to open a tab on (%s)", homepage ? homepage : "null");
     beacon_string_free(homepage);

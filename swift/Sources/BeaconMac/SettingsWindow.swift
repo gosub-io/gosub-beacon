@@ -11,12 +11,16 @@ import CBeacon
 ///
 /// Each row gets the editor its type asks for: a switch for a boolean, a popup for a
 /// setting restricted to named values, a number field for a bounded number, text for the
-/// rest. Nothing is validated here; the store is asked, and a refusal puts the editor back.
+/// rest. Nothing is validated here; the store is asked, and a refusal puts the editor back
+/// and is explained at the top. What is wrong with a `dns.*` value is shown while it is
+/// typed, too.
 final class SettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     private let browser: Browser
     private let table = NSTableView()
     private let searchField = NSSearchField()
     private let notice = NSTextField(labelWithString: "")
+    /// Why the last edit was refused. Hidden once one is stored.
+    private let refusal = NSTextField(wrappingLabelWithString: "")
     private var rows: [Browser.SettingRow] = []
 
     init(browser: Browser) {
@@ -59,11 +63,22 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         notice.lineBreakMode = .byWordWrapping
         notice.maximumNumberOfLines = 2
 
+        refusal.font = .systemFont(ofSize: 11)
+        refusal.textColor = .systemRed
+        refusal.isHidden = true
+
+        let header = NSStackView(views: [notice, refusal])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 4
+
         table.dataSource = self
         table.delegate = self
         table.headerView = nil
         table.usesAlternatingRowBackgroundColors = true
-        table.rowHeight = 54
+        // What a row has without a note under it; one with a note is as high as it needs.
+        table.rowHeight = SettingRowView.plainHeight
+        table.usesAutomaticRowHeights = true
         table.style = .inset
         table.selectionHighlightStyle = .none
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("setting"))
@@ -76,7 +91,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         scroller.autohidesScrollers = true
         scroller.borderType = .noBorder
 
-        for view in [searchField, notice, scroller] as [NSView] {
+        for view in [searchField, header, scroller] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
@@ -86,11 +101,11 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
 
-            notice.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
-            notice.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            notice.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            header.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
 
-            scroller.topAnchor.constraint(equalTo: notice.bottomAnchor, constant: 8),
+            scroller.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             scroller.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             scroller.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             scroller.bottomAnchor.constraint(equalTo: content.bottomAnchor),
@@ -112,21 +127,36 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         // Built fresh rather than reused: a row's editor depends on its type, and a recycled
         // switch turning up in a text setting's row is the classic table-view bug.
         let view = SettingRowView(setting: setting)
+        view.problem = { [weak self] text in self?.browser.settingProblem(setting.key, text) }
         view.onCommit = { [weak self] value in
             guard let self else { return }
-            if !self.browser.setSetting(setting.key, to: value) {
-                // Refused: the store kept what it had, so the editor must go back to it
-                // rather than sit there showing a value that is not in force.
-                NSSound.beep()
-            }
-            self.reloadPreservingScroll()
+            let problem = self.browser.settingProblem(setting.key, value)
+            self.finish(setting.key, stored: self.browser.setSetting(setting.key, to: value), problem: problem)
+        }
+        view.onProvider = { [weak self] provider in
+            guard let self else { return }
+            // A button takes no focus here, so a field may still hold typed text. Stored
+            // after this, it would replace what the provider fills in.
+            self.window?.makeFirstResponder(nil)
+            self.finish(setting.key, stored: self.browser.useDnsProvider(provider), problem: nil)
         }
         view.onReset = { [weak self] in
             guard let self else { return }
-            self.browser.resetSetting(setting.key)
-            self.reloadPreservingScroll()
+            self.finish(setting.key, stored: self.browser.resetSetting(setting.key), problem: nil)
         }
         return view
+    }
+
+    /// After an edit: say why when it was refused, and show what the store holds.
+    private func finish(_ key: String, stored: Bool, problem: String?) {
+        refusal.isHidden = stored
+        if !stored {
+            // The store kept what it had, so the editor must go back to it rather than sit
+            // there showing a value that is not in force.
+            NSSound.beep()
+            refusal.stringValue = "\(key) was not changed: \(problem ?? "the value is not one it takes")."
+        }
+        reloadPreservingScroll()
     }
 
     /// Rewrite the rows without throwing away where the reader was.
@@ -138,9 +168,14 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private func reloadPreservingScroll() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let visible = self.table.visibleRect
+            // By row: a note that comes or goes changes the height of the rows above.
+            let top = self.table.visibleRect.origin
+            let first = self.table.row(at: top)
+            let offset = top.y - self.table.rect(ofRow: first).minY
             self.reload()
-            self.table.scrollToVisible(visible)
+            guard first >= 0, first < self.rows.count else { return }
+            self.table.layoutSubtreeIfNeeded()
+            self.table.scroll(NSPoint(x: top.x, y: self.table.rect(ofRow: first).minY + offset))
         }
     }
 
@@ -149,13 +184,20 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     }
 }
 
-/// One setting: its key, what it does, and the editor its type asks for.
+/// One setting: its key, what it does, and the editor its type asks for. Under those, why
+/// the setting is not used, what is wrong with a text being typed, and the DNS providers.
 private final class SettingRowView: NSView {
+    static let plainHeight: CGFloat = 54
+
     var onCommit: ((String) -> Void)?
     var onReset: (() -> Void)?
+    var onProvider: ((Int) -> Void)?
+    /// What is wrong with a text as the setting's value.
+    var problem: ((String) -> String?)?
 
     private let setting: Browser.SettingRow
     private var editor: NSView?
+    private let problemLabel = NSTextField(wrappingLabelWithString: "")
 
     init(setting: Browser.SettingRow) {
         self.setting = setting
@@ -180,9 +222,14 @@ private final class SettingRowView: NSView {
         description.font = .systemFont(ofSize: 10)
         description.textColor = .secondaryLabelColor
         description.lineBreakMode = .byTruncatingTail
+        // Cut off before it makes the row wider than the table.
+        description.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let control = makeEditor()
+        // Greyed out, not hidden: a value set for another DNS mode can still be read.
+        (control as? NSControl)?.isEnabled = setting.unused == nil
         editor = control
+        let notes = makeNotes()
 
         let reset = NSButton(
             image: NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: "Reset") ?? NSImage(),
@@ -194,12 +241,19 @@ private final class SettingRowView: NSView {
         // Nothing to undo on a setting that is already at its default.
         reset.isEnabled = setting.isModified
 
-        for view in [key, description, control, reset] as [NSView] {
+        for view in [key, description, control, reset, notes] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
 
+        // No higher than it has to be.
+        let plain = heightAnchor.constraint(equalToConstant: Self.plainHeight)
+        plain.priority = .defaultLow
+
         NSLayoutConstraint.activate([
+            plain,
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Self.plainHeight),
+
             key.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             key.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             key.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -12),
@@ -208,13 +262,64 @@ private final class SettingRowView: NSView {
             description.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             description.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -12),
 
-            control.centerYAnchor.constraint(equalTo: centerYAnchor),
+            notes.topAnchor.constraint(equalTo: description.bottomAnchor, constant: 4),
+            notes.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            notes.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            notes.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+
+            control.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.plainHeight / 2),
             control.trailingAnchor.constraint(equalTo: reset.leadingAnchor, constant: -8),
             control.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
 
             reset.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            reset.centerYAnchor.constraint(equalTo: centerYAnchor),
+            reset.centerYAnchor.constraint(equalTo: control.centerYAnchor),
         ])
+    }
+
+    private func makeNotes() -> NSStackView {
+        let notes = NSStackView()
+        notes.orientation = .vertical
+        notes.alignment = .leading
+        notes.spacing = 3
+
+        func add(_ label: NSTextField, _ color: NSColor) {
+            label.font = .systemFont(ofSize: 10)
+            label.textColor = color
+            label.isSelectable = false
+            notes.addArrangedSubview(label)
+            label.widthAnchor.constraint(equalTo: notes.widthAnchor).isActive = true
+        }
+
+        add(problemLabel, .systemRed)
+        problemLabel.isHidden = true
+        if let unused = setting.unused {
+            add(NSTextField(wrappingLabelWithString: unused), .labelColor)
+        }
+
+        if !setting.providers.isEmpty {
+            let heading = setting.serverIsCustom ? "Provider (now a server of your own)" : "Provider"
+            add(NSTextField(wrappingLabelWithString: heading), .labelColor)
+        }
+        for provider in setting.providers {
+            let radio = NSButton(radioButtonWithTitle: provider.name, target: self, action: #selector(providerPicked(_:)))
+            radio.font = .systemFont(ofSize: 12)
+            radio.state = provider.isUsed ? .on : .off
+            radio.tag = provider.index
+            notes.addArrangedSubview(radio)
+
+            add(NSTextField(wrappingLabelWithString: provider.about), .secondaryLabelColor)
+
+            let policy = NSButton(title: "", target: self, action: #selector(policyClicked(_:)))
+            policy.isBordered = false
+            policy.attributedTitle = NSAttributedString(
+                string: "Privacy policy",
+                attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.linkColor]
+            )
+            policy.toolTip = provider.privacyPolicy
+            policy.tag = provider.index
+            notes.addArrangedSubview(policy)
+        }
+        return notes
     }
 
     /// The accepted values, in a form that fits on the description line.
@@ -254,6 +359,14 @@ private final class SettingRowView: NSView {
         field.target = self
         field.action = #selector(fieldCommitted(_:))
         field.delegate = self
+        if !isNumeric {
+            // It has no width of its own, and the description would leave it a few letters.
+            field.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        }
+        if setting.unused != nil, !setting.value.isEmpty {
+            // A disabled field does not scroll to the rest of a long value.
+            field.toolTip = setting.value
+        }
         return field
     }
 
@@ -274,12 +387,32 @@ private final class SettingRowView: NSView {
         onCommit?(sender.stringValue)
     }
 
+    @objc private func providerPicked(_ sender: NSButton) {
+        // The one in use too: a server being typed over it is undone that way.
+        onProvider?(sender.tag)
+    }
+
+    @objc private func policyClicked(_ sender: NSButton) {
+        guard let provider = setting.providers.first(where: { $0.index == sender.tag }),
+            let url = URL(string: provider.privacyPolicy)
+        else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     @objc private func resetClicked() {
         onReset?()
     }
 }
 
 extension SettingRowView: NSTextFieldDelegate {
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        let wrong = problem?(field.stringValue)
+        field.textColor = wrong == nil ? .controlTextColor : .systemRed
+        problemLabel.stringValue = wrong ?? ""
+        problemLabel.isHidden = wrong == nil
+    }
+
     /// Committing on the way out as well as on Return: leaving a field with a value that
     /// was never stored is the commonest way a settings panel lies to someone.
     func controlTextDidEndEditing(_ notification: Notification) {
