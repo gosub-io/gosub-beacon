@@ -35,6 +35,8 @@
             <local:BookmarksBar x:Name="Bookmarks" />
         </Border>
 
+        <local:DnsQuestionBar x:Name="DnsBar" DockPanel.Dock="Top" />
+
         <Border DockPanel.Dock="Bottom" Background="#F6F6F6" BorderBrush="#DDD"
                 BorderThickness="0,1,0,0" Padding="6,2">
             <DockPanel>

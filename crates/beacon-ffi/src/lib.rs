@@ -306,6 +306,7 @@ pub enum BeaconEventKind {
     ClipboardWrite = 21,
     PasteRequested = 22,
     FormInvalid = 23,
+    DnsQuestionChanged = 24,
 }
 
 /// A rectangle in the page, in unzoomed CSS px of the viewport.
@@ -367,6 +368,7 @@ macro_rules! browser {
 
 // Declared here rather than at the top of the file: they use the `browser!` macro above,
 // and a `macro_rules!` macro is only visible to modules declared after it.
+mod dns_question;
 mod net;
 mod page;
 mod settings;
@@ -464,6 +466,7 @@ impl BeaconBrowser {
             }
         }
 
+        let mut lagged = false;
         loop {
             match self.events.try_recv() {
                 // A hit test is answered to the shell that asked, not to `beacon-core`,
@@ -500,9 +503,13 @@ impl BeaconBrowser {
                     }
                     self.queue(out);
                 }
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
                 Err(_) => break,
             }
+        }
+        // What was missed may have been the DNS question, which stays out.
+        if lagged || self.beacon.dns_question().is_some() {
+            self.sync_dns_question();
         }
     }
 
@@ -2252,9 +2259,8 @@ pub unsafe extern "C" fn beacon_poll_events(browser: *mut BeaconBrowser, out: *m
             Outgoing::ClipboardWrite(tab_id, text) => (BeaconEventKind::ClipboardWrite, Some(tab_id), Some(text), 0.0),
             Outgoing::PasteRequested(tab_id) => (BeaconEventKind::PasteRequested, Some(tab_id), None, 0.0),
             Outgoing::Core(event) => match event {
-                // The DNS question is never asked here: this layer does not turn it on, as the
-                // ABI has no way to show it.
-                BeaconEvent::Redraw | BeaconEvent::DnsQuestionChanged => (BeaconEventKind::Redraw, None, None, 0.0),
+                BeaconEvent::Redraw => (BeaconEventKind::Redraw, None, None, 0.0),
+                BeaconEvent::DnsQuestionChanged => (BeaconEventKind::DnsQuestionChanged, None, None, 0.0),
                 BeaconEvent::TabsChanged => (BeaconEventKind::TabsChanged, None, None, 0.0),
                 BeaconEvent::ActiveTabChanged(t) => (BeaconEventKind::ActiveTabChanged, Some(t), None, 0.0),
                 BeaconEvent::TitleChanged(t, title) => (BeaconEventKind::TitleChanged, Some(t), Some(title), 0.0),

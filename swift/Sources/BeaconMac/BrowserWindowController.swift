@@ -21,6 +21,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     private let bookmarksBar = NSStackView()
     private let addressField = AddressField()
     private let progressLine = ProgressLine()
+    private let dnsQuestionStrip: DnsQuestionStrip
+    /// Where the page starts: under the strip while that shows, else under the progress line.
+    private var pageUnderStrip: [NSLayoutConstraint] = []
+    private var pageUnderProgressLine: [NSLayoutConstraint] = []
     /// Shows the hovered link over the bottom-left of the page. It lives in the window's
     /// content view, not in the page view: wgpu owns that view's layer.
     private let hoverLabel = NSTextField(labelWithString: "")
@@ -77,6 +81,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         self.pageView = PageView(browser: browser)
         self.tabStrip = TabStripView(browser: browser)
         self.devPanel = DeveloperPanel(browser: browser)
+        self.dnsQuestionStrip = DnsQuestionStrip(browser: browser)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
@@ -114,7 +119,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         window.makeKeyAndOrderFront(nil)
         browser.addListener(self)
         refreshChrome()
-
+        // One may be out already, asked in another window.
+        refreshDnsQuestion()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -282,7 +288,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             self.refreshChrome()
         }
 
-        for view in [tabStrip, bookmarksBar, progressLine, pageView, devPanel, crashOverlay, hoverLabel] as [NSView] {
+        dnsQuestionStrip.onAnswered = { [weak self] in self?.refreshDnsQuestion() }
+
+        for view in [tabStrip, bookmarksBar, progressLine, dnsQuestionStrip, pageView, devPanel, crashOverlay, hoverLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
@@ -291,6 +299,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         bookmarksBarHeight = barHeight
         let panelHeight = devPanel.heightAnchor.constraint(equalToConstant: 0)
         devPanelHeight = panelHeight
+        pageUnderStrip = [
+            dnsQuestionStrip.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            dnsQuestionStrip.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            pageView.topAnchor.constraint(equalTo: dnsQuestionStrip.bottomAnchor),
+        ]
+        pageUnderProgressLine = [pageView.topAnchor.constraint(equalTo: progressLine.bottomAnchor)]
+        NSLayoutConstraint.activate(pageUnderProgressLine)
 
         NSLayoutConstraint.activate([
             tabStrip.topAnchor.constraint(equalTo: content.topAnchor),
@@ -308,8 +323,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             progressLine.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             progressLine.heightAnchor.constraint(equalToConstant: 2),
 
+            dnsQuestionStrip.topAnchor.constraint(equalTo: progressLine.bottomAnchor),
+
             // The page takes everything left over, and is where the window's size goes.
-            pageView.topAnchor.constraint(equalTo: progressLine.bottomAnchor),
             pageView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             pageView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             pageView.bottomAnchor.constraint(equalTo: devPanel.topAnchor),
@@ -512,6 +528,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
                 // only worth a line in the log a developer might be reading.
                 NSLog("beacon: navigation failed: \(event.text ?? "")")
                 needsChromeRefresh = true
+            case BEACON_DNS_QUESTION_CHANGED:
+                refreshDnsQuestion()
             case BEACON_HIT_TEST:
                 // The token is ours, handed back — but it arrives as a double, and a
                 // conversion that traps would turn a garbled event into a crash.
@@ -574,6 +592,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         updateProgress()
         rebuildBookmarksBar()
         refreshDownloads()
+    }
+
+    /// Show the DNS question the browser has out above the page, or take the strip away.
+    private func refreshDnsQuestion() {
+        // A button of the strip has the keyboard; once that is gone the page should.
+        let focused = (window?.firstResponder as? NSView)?.isDescendant(of: dnsQuestionStrip) == true
+        dnsQuestionStrip.refresh()
+        let hidden = dnsQuestionStrip.isHidden
+        if hidden, focused {
+            window?.makeFirstResponder(pageView)
+        }
+        NSLayoutConstraint.deactivate(hidden ? pageUnderStrip : pageUnderProgressLine)
+        NSLayoutConstraint.activate(hidden ? pageUnderProgressLine : pageUnderStrip)
     }
 
     /// A private window keeps saying so in its title, because the page title is the one

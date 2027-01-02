@@ -59,6 +59,8 @@ public partial class MainWindow : Window
         Bookmarks.Navigate += url => Navigate(url);
         Bookmarks.NavigateNewTab += url => OpenTab(url);
 
+        DnsBar.Attach(_browser);
+
         BackButton.Click += (_, _) => _browser.Back();
         ForwardButton.Click += (_, _) => _browser.Forward();
         ForwardButton.MouseRightButtonUp += (_, _) => ShowForwardBranches();
@@ -340,6 +342,10 @@ public partial class MainWindow : Window
                         ShowDownloadEnd();
                     }
 
+                    break;
+
+                case BeaconNative.EventKind.DnsQuestionChanged:
+                    DnsBar.Refresh();
                     break;
 
                 case BeaconNative.EventKind.Log:

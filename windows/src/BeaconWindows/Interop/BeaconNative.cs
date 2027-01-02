@@ -47,6 +47,7 @@ internal static partial class BeaconNative
         Picker = 17,
         ClipboardWrite = 21,
         PasteRequested = 22,
+        DnsQuestionChanged = 24,
     }
 
     public enum Button
@@ -717,6 +718,43 @@ internal static partial class BeaconNative
     [DllImport(Lib, EntryPoint = "beacon_dns_provider_use")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool DnsProviderUse(IntPtr browser, nuint provider);
+
+    // ── the DNS question ───────────────────────────────────────────────────────
+
+    public enum DnsChoice
+    {
+        Deny = 0,
+        AllowName = 1,
+        AllowAll = 2,
+        Close = 3,
+    }
+
+    /// <summary>Only for a shell that shows the question. Before the first tab.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_enable_dns_question")]
+    public static extern void EnableDnsQuestion(IntPtr browser);
+
+    /// <summary>The id of the question that is out, or 0.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_dns_question")]
+    public static extern ulong DnsQuestion(IntPtr browser);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_question_heading")]
+    public static extern IntPtr DnsQuestionHeading(IntPtr browser);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_question_text")]
+    public static extern IntPtr DnsQuestionText(IntPtr browser);
+
+    [DllImport(Lib, EntryPoint = "beacon_dns_question_is_warning")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool DnsQuestionIsWarning(IntPtr browser);
+
+    /// <summary>What the button for a choice says; for Close, its tooltip.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_dns_choice_label")]
+    public static extern IntPtr DnsChoiceLabel(IntPtr browser, DnsChoice choice);
+
+    /// <summary>False when the question is no longer out, or an allow came too soon.</summary>
+    [DllImport(Lib, EntryPoint = "beacon_dns_question_answer")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool DnsQuestionAnswer(IntPtr browser, ulong question, DnsChoice choice);
 
     // ── downloads ──────────────────────────────────────────────────────────────
 

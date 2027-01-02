@@ -35,6 +35,9 @@ internal readonly record struct DnsProviderRow(
     string PrivacyPolicy,
     bool IsUsed);
 
+/// <summary>What the user is asked before a name goes to the system's DNS.</summary>
+internal readonly record struct DnsQuestion(ulong Id, string Heading, string Text, bool IsWarning);
+
 /// <summary>One download, running or finished.</summary>
 internal readonly record struct DownloadRow(
     ulong Id,
@@ -150,6 +153,8 @@ internal sealed class BeaconBrowser : IDisposable
                     BeaconStrings.Take(BeaconNative.LastErrorDetail()) ?? string.Empty);
             }
 
+            // The window shows it: see DnsQuestionBar.
+            BeaconNative.EnableDnsQuestion(handle);
             return new BeaconBrowser(handle);
         }
         finally
@@ -652,6 +657,33 @@ internal sealed class BeaconBrowser : IDisposable
 
     /// <summary>Point DNS at a provider. False means the store refused it.</summary>
     public bool UseDnsProvider(int provider) => BeaconNative.DnsProviderUse(Handle, (nuint)provider);
+
+    // ── the DNS question ───────────────────────────────────────────────────────
+
+    /// <summary>The question that is out, or null.</summary>
+    public DnsQuestion? ReadDnsQuestion()
+    {
+        var id = BeaconNative.DnsQuestion(Handle);
+        if (id == 0)
+        {
+            return null;
+        }
+
+        return new DnsQuestion(
+            id,
+            BeaconStrings.Take(BeaconNative.DnsQuestionHeading(Handle)) ?? string.Empty,
+            BeaconStrings.Take(BeaconNative.DnsQuestionText(Handle)) ?? string.Empty,
+            BeaconNative.DnsQuestionIsWarning(Handle));
+    }
+
+    /// <summary>What the button for a choice says; for Close, its tooltip.</summary>
+    public string DnsChoiceLabel(BeaconNative.DnsChoice choice) =>
+        BeaconStrings.Take(BeaconNative.DnsChoiceLabel(Handle, choice)) ?? string.Empty;
+
+    /// <summary>False means it was not taken: the question is no longer out, or an allow came
+    /// too soon after it to be meant for it.</summary>
+    public bool AnswerDnsQuestion(ulong id, BeaconNative.DnsChoice choice) =>
+        BeaconNative.DnsQuestionAnswer(Handle, id, choice);
 
     // ── downloads ──────────────────────────────────────────────────────────────
 

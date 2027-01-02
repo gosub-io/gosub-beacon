@@ -203,6 +203,13 @@ wrong with a value is shown while it is typed, and at the top when it is refused
 DoT chosen, `dns.mode` offers DNS providers; picking one fills in its server and addresses. The
 rules and the list of providers come over the ABI.
 
+### The DNS question
+
+With `dns.remote.fallback` set to `ask`, a strip above the page asks whether the system's DNS
+may look names up while the DoH or DoT server cannot be used (`DnsQuestionStrip.swift`). Normal
+windows share one browser, so each of them shows it and one answer counts for all; private
+windows have a question of their own. The texts come over the ABI.
+
 ### Pickers
 
 The engine draws no pickers of its own. An `<input>` of type `color`, `date`, `time`,

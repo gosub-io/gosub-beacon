@@ -11,6 +11,7 @@
  *   4. scrolling changes what is drawn
  *   5. zoom, pinning, reordering and reopening behave
  *   6. bookmarks round-trip, and downloads answer the right offer
+ *   7. the DNS question comes, goes and takes one answer
  *
  *   make -C crates/beacon-ffi run
  *
@@ -210,6 +211,19 @@ static int wait_for_hit(BeaconBrowser *browser, uint64_t token, int budget_ms) {
                     return 1;
                 }
             }
+        }
+        sleep_ms(50);
+    }
+    return 0;
+}
+
+/* Pump until the DNS question out is `asked` (any when it is 1, none when 0), or the budget
+ * runs out. */
+static int wait_for_dns_question(BeaconBrowser *browser, int asked, int budget_ms) {
+    for (int waited = 0; waited < budget_ms; waited += 50) {
+        pump(browser);
+        if ((beacon_dns_question(browser) != 0) == asked) {
+            return 1;
         }
         sleep_ms(50);
     }
@@ -967,6 +981,66 @@ int main(void) {
     CHECK(wait_for_frame(browser, dead, 10000), "and the tab has a page to show afterwards");
     CHECK(!beacon_tab_is_loading(browser, dead), "with nothing still loading");
     beacon_close_tab(browser, dead);
+    pump(browser);
+
+    /* ── the DNS question ──────────────────────────────────────────────── */
+    /* Port 9 on the loopback interface again, now as the DoH server. Only answered with a no:
+     * an allow would ask the system's DNS. */
+    printf("\ndns question\n");
+    beacon_setting_set(browser, doh_url, "https://127.0.0.1:9/q");
+    beacon_setting_set(browser, "dns.remote.fallback", "ask");
+    CHECK(beacon_setting_set(browser, "dns.mode", "doh"), "DoH can point at a server that is not there");
+    BeaconTabId lost = beacon_open_tab(browser, "http://one.invalid/");
+    CHECK(wait_for_event(browser, BEACON_NAVIGATION_FAILED, 15000), "a name that cannot be looked up fails");
+    CHECK(!wait_for_dns_question(browser, 1, 500), "with no question while the shell did not turn it on");
+    CHECK(beacon_dns_question_heading(browser) == NULL && beacon_dns_question_text(browser) == NULL &&
+              !beacon_dns_question_is_warning(browser),
+          "and no texts");
+    CHECK(!beacon_dns_question_answer(browser, 0, BEACON_DNS_DENY), "no question cannot be answered");
+
+    beacon_enable_dns_question(browser);
+    beacon_navigate(browser, lost, "http://two.invalid/");
+    CHECK(wait_for_event(browser, BEACON_DNS_QUESTION_CHANGED, 15000), "turned on, the question is an event");
+    uint64_t asked = beacon_dns_question(browser);
+    CHECK(asked != 0, "and has an id");
+    char *heading = beacon_dns_question_heading(browser);
+    char *text = beacon_dns_question_text(browser);
+    CHECK(heading && strstr(heading, "two.invalid") != NULL, "its heading names the site (%s)", heading ? heading : "null");
+    CHECK(text && strstr(text, "127.0.0.1") != NULL, "its text names the server (%s)", text ? text : "null");
+    beacon_string_free(heading);
+    beacon_string_free(text);
+    CHECK(!beacon_dns_question_is_warning(browser), "a server that is not there is no warning");
+    for (int choice = BEACON_DNS_DENY; choice <= BEACON_DNS_CLOSE; choice++) {
+        char *says = beacon_dns_choice_label(browser, (BeaconDnsChoice)choice);
+        CHECK(says != NULL && says[0] != '\0', "a choice has a label (%s)", says ? says : "null");
+        beacon_string_free(says);
+    }
+    CHECK(beacon_dns_choice_label(browser, (BeaconDnsChoice)4) == NULL, "one past the last choice has none");
+    CHECK(!beacon_dns_question_answer(browser, asked, (BeaconDnsChoice)4), "and answers nothing");
+    CHECK(!beacon_dns_question_answer(browser, asked + 1, BEACON_DNS_DENY), "nor does the id of another question");
+    beacon_close_tab(browser, lost);
+    pump(browser);
+    CHECK(beacon_dns_question(browser) == asked, "the question outlives the tab that led to it");
+
+    CHECK(beacon_setting_set(browser, "dns.mode", "system"), "the DNS settings can change under it");
+    CHECK(wait_for_event(browser, BEACON_DNS_QUESTION_CHANGED, 5000) && beacon_dns_question(browser) == 0,
+          "which takes the question back");
+    CHECK(!beacon_dns_question_answer(browser, asked, BEACON_DNS_DENY), "so it cannot be answered any more");
+
+    beacon_setting_set(browser, "dns.mode", "doh");
+    lost = beacon_open_tab(browser, "http://three.invalid/");
+    CHECK(wait_for_dns_question(browser, 1, 15000), "a new lookup asks again");
+    uint64_t next = beacon_dns_question(browser);
+    CHECK(next != asked && !beacon_dns_question_answer(browser, asked, BEACON_DNS_DENY) && beacon_dns_question(browser) == next,
+          "and the old id does not answer it");
+    CHECK(beacon_dns_question_answer(browser, next, BEACON_DNS_DENY), "its own does");
+    CHECK(beacon_dns_question(browser) == 0, "which takes it away at once");
+    CHECK(!beacon_dns_question_answer(browser, next, BEACON_DNS_DENY), "and it is answered once");
+    CHECK(wait_for_event(browser, BEACON_DNS_QUESTION_CHANGED, 5000), "the shell's other windows hear of it");
+    beacon_close_tab(browser, lost);
+    beacon_setting_reset(browser, "dns.mode");
+    beacon_setting_reset(browser, "dns.remote.fallback");
+    beacon_setting_reset(browser, doh_url);
     pump(browser);
 
     /* ── crashes and forward history ───────────────────────────────────── */
