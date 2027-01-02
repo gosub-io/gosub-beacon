@@ -16,7 +16,7 @@ use crate::address_parser::{Address, GosubAddressParser, GosubRenderMode};
 use crate::search::SearchEngine;
 use beacon_profile::crypto::Store;
 use gosub_engine::cookies::{CookieJarHandle, CookieStoreHandle, DefaultCookieJar, SqliteCookieStore};
-use gosub_engine::events::EngineEvent;
+use gosub_engine::events::{DnsFallbackAnswer, DnsFallbackQuestion, EngineEvent};
 use gosub_engine::html::RenderConfiguration;
 #[cfg(feature = "gemini")]
 use gosub_engine::net::protocols::identities::ClientIdentity;
@@ -418,6 +418,27 @@ impl<C: BeaconConfig> BrowserEngine<C> {
         };
         self.client_identities.remove(&identity.scope);
         true
+    }
+
+    /// Have the engine ask before a name goes to the system's DNS, with
+    /// `dns.remote.fallback = ask` (`BeaconEvent::DnsQuestionChanged`). Only for a frontend
+    /// that shows the question: without this `ask` acts as `off`. Before the first tab, so no
+    /// lookup goes before it. Blocks on the runtime.
+    pub fn enable_dns_question(&self, rt: &Runtime) {
+        rt.block_on(self.engine.set_dns_fallback_prompt(true));
+    }
+
+    /// The question the engine has out, for `Beacon::sync_dns_question`.
+    pub fn dns_question(&self) -> Option<DnsFallbackQuestion> {
+        self.engine.dns_fallback_question()
+    }
+
+    /// Give the engine the answer from `Beacon::answer_dns_question`. An allow starts the
+    /// loads that failed waiting for it again.
+    pub fn answer_dns_question(&self, rt: &Runtime, token: u64, answer: DnsFallbackAnswer) {
+        // The engine tells the waiting tabs from a task.
+        let _guard = rt.enter();
+        self.engine.answer_dns_fallback(token, answer);
     }
 
     /// Whether `input`, typed into the address bar, is an address or words to search for.

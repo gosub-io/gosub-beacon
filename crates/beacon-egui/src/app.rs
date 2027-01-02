@@ -164,6 +164,8 @@ pub struct BeaconApp {
     last_pointer: Option<egui::Pos2>,
     /// What a failed load of the active tab asks the user, shown over the page until answered.
     question: Option<Question>,
+    /// A button of the DNS question has the keyboard focus, so space presses that.
+    dns_question_focused: bool,
     /// The About box is showing (menu > About).
     about_open: bool,
     /// Why pages cannot be drawn on this GPU, shown in their place (see [`gpu_notice`]).
@@ -278,6 +280,7 @@ impl BeaconApp {
                 log::warn!("mobile viewport: {e}");
             }
         }
+        engine.enable_dns_question(rt);
         let event_rx = engine
             .take_event_rx()
             .ok_or_else(|| anyhow::anyhow!("engine event stream already taken"))?;
@@ -296,6 +299,20 @@ impl BeaconApp {
                 }
             });
         }
+
+        // The DNS question comes without a frame when only a part of a page failed.
+        let mut asked_rx = engine.subscribe_events();
+        let ctx = egui_ctx.clone();
+        rt.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match asked_rx.recv().await {
+                    Ok(EngineEvent::DnsFallbackAsked(_)) | Err(RecvError::Lagged(_)) => ctx.request_repaint(),
+                    Ok(_) => {}
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
 
         let tabs = Arc::new(Mutex::new(GosubTabManager::new()));
         let beacon = Beacon::new(tabs.clone(), rt.handle().clone(), Rc::new(EguiPlatform::new(egui_ctx.clone())));
@@ -325,6 +342,7 @@ impl BeaconApp {
             finger: false,
             last_pointer: None,
             question: None,
+            dns_question_focused: false,
             about_open: false,
             gpu_notice,
             paste_requested: false,
@@ -637,7 +655,8 @@ impl BeaconApp {
                     let out = self.beacon.on_engine_event(event);
                     self.absorb(out);
                 }
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                // What was missed may have been the DNS question, which stays out.
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => self.sync_dns_question(),
                 Err(_) => break,
             }
         }
@@ -780,7 +799,8 @@ impl BeaconApp {
                 | BeaconEvent::ActiveTabChanged(_)
                 | BeaconEvent::TitleChanged(..)
                 | BeaconEvent::LoadingChanged(..)
-                | BeaconEvent::NavStateChanged(_) => {}
+                | BeaconEvent::NavStateChanged(_)
+                | BeaconEvent::DnsQuestionChanged => {}
                 #[cfg(target_os = "android")]
                 BeaconEvent::PickerRequested {
                     tab_id,
@@ -1217,6 +1237,7 @@ impl eframe::App for BeaconApp {
         let showing_error = self.tabs.lock().unwrap().get_tab(active).is_some_and(|t| t.showing_error());
         if showing_error
             && !self.address_bar_focused
+            && !self.dns_question_focused
             && !self.diving()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
         {
@@ -1388,9 +1409,8 @@ impl eframe::App for BeaconApp {
                             self.dispatch(BeaconCommand::Stop);
                         }
                     } else if chrome::tool_button(ui, "\u{21bb}", "Reload", !diving).clicked() {
-                        // A reload leaves the error page, as in GTK: core keeps the flag
-                        // across a load of the same address, and a page that loads this time
-                        // would otherwise hand its space key to the game.
+                        // A reload leaves the error page, as in GTK. Core says so only once
+                        // the page is there, and until then space would start the game.
                         {
                             let mut tabs = self.tabs.lock().unwrap();
                             if let Some(mut tab) = tabs.get_tab(active) {
@@ -1542,6 +1562,8 @@ impl eframe::App for BeaconApp {
                     }
                 });
         }
+
+        self.dns_question_bar(ui);
 
         #[cfg(target_os = "android")]
         self.downloads_bar(ui);
@@ -2256,6 +2278,77 @@ impl BeaconApp {
         }
     }
 
+    /// Ask the engine which DNS question is out, and keep that one.
+    fn sync_dns_question(&mut self) {
+        if let Some(engine) = &self.engine {
+            let events = self.beacon.sync_dns_question(engine.dns_question());
+            self.absorb(events);
+        }
+    }
+
+    /// The question before a name goes to the system's DNS, as a strip above the page: it is
+    /// about the whole window, and browsing goes on under it.
+    fn dns_question_bar(&mut self, ui: &mut egui::Ui) {
+        use beacon_core::dns_question::{words, Choice, ALLOW_ALL, ALLOW_NAME, CHECK_EVERY, CLOSE, DENY};
+
+        self.dns_question_focused = false;
+        if self.beacon.dns_question().is_none() {
+            return;
+        }
+        self.sync_dns_question();
+        let Some(words) = self.beacon.dns_question().map(words) else {
+            return;
+        };
+        ui.ctx().request_repaint_after(CHECK_EVERY);
+
+        let visuals = ui.visuals();
+        let fill = if words.warning {
+            visuals.warn_fg_color.gamma_multiply(0.18)
+        } else {
+            visuals.faint_bg_color
+        };
+        let mut choice = None;
+        let mut focused = false;
+        egui::Panel::top("dns-question")
+            .frame(egui::Frame::default().fill(fill).inner_margin(egui::Margin::symmetric(12, 8)))
+            .show(ui, |ui| {
+                let mut button = |ui: &mut egui::Ui, button: egui::Button, of: Choice| {
+                    let response = ui.add(button);
+                    if response.clicked() {
+                        choice = Some(of);
+                        // A click focuses the button, and a space meant for the page would then
+                        // answer the next question with it.
+                        response.surrender_focus();
+                    }
+                    focused |= response.has_focus();
+                    response
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    button(ui, egui::Button::new("\u{00D7}").frame(false), Choice::Close).on_hover_text(CLOSE);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let mut heading = egui::RichText::new(&words.heading).strong();
+                        if words.warning {
+                            heading = heading.color(ui.visuals().warn_fg_color);
+                        }
+                        ui.add(egui::Label::new(heading).wrap());
+                        ui.add(egui::Label::new(&words.text).wrap());
+                        ui.horizontal_wrapped(|ui| {
+                            button(ui, egui::Button::new(DENY), Choice::Deny);
+                            button(ui, egui::Button::new(ALLOW_NAME), Choice::AllowName);
+                            button(ui, egui::Button::new(ALLOW_ALL), Choice::AllowAll);
+                        });
+                    });
+                });
+            });
+        self.dns_question_focused = focused;
+        let Some((token, answer)) = choice.and_then(|choice| self.beacon.answer_dns_question(choice)) else {
+            return;
+        };
+        if let Some(engine) = &self.engine {
+            engine.answer_dns_question(self.rt, token, answer);
+        }
+    }
+
     /// Navigate the active tab, running the address through the same parser the GTK
     /// frontend uses so `example.com` and `/etc/hosts` behave the same in both.
     fn navigate_active(&mut self, address: &str) {
@@ -2278,9 +2371,9 @@ impl BeaconApp {
             if let Some(mut tab) = tabs.get_tab(active) {
                 tab.set_url(url.clone());
                 tab.set_loading(true);
-                // Typing an address leaves the error page, as in GTK. Core cannot tell: the
-                // url is already the new one when the navigation starts, so the flag would
-                // stay and space on the next page would start the game.
+                // Typing an address leaves the error page, as in GTK. Core cannot tell when the
+                // navigation starts, as the url is already the new one, and until the page is
+                // there space would start the game.
                 tab.set_showing_error(false);
                 tabs.update_tab(active, &tab);
             }

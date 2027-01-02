@@ -214,6 +214,77 @@
                     </object>
                 </child>
 
+                <!-- The question before a name goes to the system's DNS. A strip and not a
+                     dialog: it is about the whole window, and browsing goes on under it. Its
+                     buttons leave the focus where it is when clicked. -->
+                <child>
+                    <object class="GtkBox" id="dns_question">
+                        <property name="visible">False</property>
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">4</property>
+                        <style>
+                            <class name="dns-question"/>
+                        </style>
+                        <child>
+                            <object class="GtkBox">
+                                <property name="spacing">8</property>
+                                <child>
+                                    <object class="GtkImage" id="dns_question_icon">
+                                        <property name="icon-name">dialog-warning-symbolic</property>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkLabel" id="dns_question_heading">
+                                        <property name="hexpand">True</property>
+                                        <property name="xalign">0</property>
+                                        <property name="wrap">True</property>
+                                        <property name="wrap-mode">word-char</property>
+                                        <style>
+                                            <class name="heading"/>
+                                        </style>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkButton" id="dns_question_close">
+                                        <property name="has-frame">false</property>
+                                        <property name="focus-on-click">false</property>
+                                        <property name="valign">start</property>
+                                        <property name="icon-name">window-close-symbolic</property>
+                                    </object>
+                                </child>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkLabel" id="dns_question_text">
+                                <property name="xalign">0</property>
+                                <property name="wrap">True</property>
+                                <property name="wrap-mode">word-char</property>
+                            </object>
+                        </child>
+                        <child>
+                            <object class="GtkBox">
+                                <property name="spacing">6</property>
+                                <property name="halign">end</property>
+                                <child>
+                                    <object class="GtkButton" id="dns_question_deny">
+                                        <property name="focus-on-click">false</property>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkButton" id="dns_question_name">
+                                        <property name="focus-on-click">false</property>
+                                    </object>
+                                </child>
+                                <child>
+                                    <object class="GtkButton" id="dns_question_all">
+                                        <property name="focus-on-click">false</property>
+                                    </object>
+                                </child>
+                            </object>
+                        </child>
+                    </object>
+                </child>
+
                 <!-- Row 6: viewport, over a draggable developer pane -->
                 <child>
                     <object class="GtkPaned" id="content_paned">

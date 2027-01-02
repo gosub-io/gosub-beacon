@@ -13,6 +13,7 @@ pub mod cli;
 pub mod command;
 pub mod devtools;
 pub mod dive;
+pub mod dns_question;
 pub mod download;
 pub mod engine;
 pub mod error_page;
