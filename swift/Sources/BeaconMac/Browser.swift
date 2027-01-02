@@ -32,6 +32,8 @@ final class Browser {
         }
         guard let created else { return nil }
         handle = created
+        // Every window shows it: see DnsQuestionStrip.
+        beacon_enable_dns_question(handle)
     }
 
     deinit {
@@ -531,6 +533,39 @@ final class Browser {
 
     /// Point DNS at a provider. False when the store refused it.
     func useDnsProvider(_ index: Int) -> Bool { beacon_dns_provider_use(handle, index) }
+
+    // ── the DNS question ──────────────────────────────────────────────────
+
+    /// What the user is asked before a name goes to the system's DNS.
+    struct DnsQuestion {
+        let id: UInt64
+        let heading: String
+        let text: String
+        /// The server's certificate was rejected: to be shown as a warning.
+        let isWarning: Bool
+    }
+
+    /// The question that is out. One for the whole browser, so every window shows it.
+    var dnsQuestion: DnsQuestion? {
+        let id = beacon_dns_question(handle)
+        guard id != 0 else { return nil }
+        return DnsQuestion(
+            id: id,
+            heading: takeString(beacon_dns_question_heading(handle)),
+            text: takeString(beacon_dns_question_text(handle)),
+            isWarning: beacon_dns_question_is_warning(handle)
+        )
+    }
+
+    /// What the button for `choice` says; for closing, its tooltip.
+    func dnsChoiceLabel(_ choice: BeaconDnsChoice) -> String { takeString(beacon_dns_choice_label(handle, choice)) }
+
+    /// False when it was not taken: the question is no longer out, or an allow came too soon
+    /// after it to be meant for it.
+    @discardableResult
+    func answerDnsQuestion(_ id: UInt64, _ choice: BeaconDnsChoice) -> Bool {
+        beacon_dns_question_answer(handle, id, choice)
+    }
 
     /// One setting's current value, or nil when the engine has no such key.
     func setting(_ key: String) -> String? {

@@ -105,7 +105,10 @@ typedef enum {
     /* A form submit in `tab` was stopped: a control fails its constraints (required,
      * pattern, a length, a range) and has the focus now. `text` says why; show it next to
      * the control, whose box beacon_form_invalid_anchor gives. Nothing was sent. */
-    BEACON_FORM_INVALID = 23
+    BEACON_FORM_INVALID = 23,
+    /* The question before a name goes to the system's DNS came, was replaced by another, or
+     * is gone: read beacon_dns_question again. Only after beacon_enable_dns_question. */
+    BEACON_DNS_QUESTION_CHANGED = 24
 } BeaconEventKind;
 
 typedef struct {
@@ -785,6 +788,41 @@ bool beacon_certificate_trust(BeaconBrowser *browser, uint64_t question);
 bool beacon_identity_make(BeaconBrowser *browser, uint64_t question, const char *name);
 bool beacon_identity_forget(BeaconBrowser *browser, uint64_t question);
 void beacon_question_dismiss(BeaconBrowser *browser, uint64_t question);
+
+/* ── the DNS question ──────────────────────────────────────────────────────────
+ *
+ * With dns.remote.fallback set to "ask", the user is asked before the system's DNS looks a
+ * name up while the DoH or DoT server cannot be used. One question at a time, for the whole
+ * browser and not for a tab: show it above the page in each of its windows, and let browsing
+ * go on. BEACON_DNS_QUESTION_CHANGED says when to read it again; a window that opens later
+ * reads it once itself.
+ */
+
+typedef enum {
+    BEACON_DNS_DENY = 0,
+    BEACON_DNS_ALLOW_NAME = 1, /* only the name asked about; another name asks again */
+    BEACON_DNS_ALLOW_ALL = 2,  /* every name, until the server can be used again */
+    BEACON_DNS_CLOSE = 3       /* closed without a choice; counts as a no */
+} BeaconDnsChoice;
+
+/* Turn the question on. Only when your shell shows it: without this "ask" acts as "off".
+ * Call it before the first tab. */
+void beacon_enable_dns_question(BeaconBrowser *browser);
+/* The id of the question that is out, or 0. */
+uint64_t beacon_dns_question(BeaconBrowser *browser);
+/* Its texts. Free with beacon_string_free; NULL when none is out. */
+char *beacon_dns_question_heading(BeaconBrowser *browser);
+char *beacon_dns_question_text(BeaconBrowser *browser);
+/* Whether to show it as a warning: the server's certificate was rejected. */
+bool beacon_dns_question_is_warning(BeaconBrowser *browser);
+/* What the button for `choice` says; for BEACON_DNS_CLOSE, the tooltip of a close button.
+ * Free with beacon_string_free; NULL when it is no choice. */
+char *beacon_dns_choice_label(BeaconBrowser *browser, BeaconDnsChoice choice);
+/* Answer `question`; an allow loads the pages that wait for it again. False when nothing was
+ * answered: that question is no longer out, `choice` is none, or an allow came within half a
+ * second of the question, which a double click on the one before does. Read the question
+ * again after it. */
+bool beacon_dns_question_answer(BeaconBrowser *browser, uint64_t question, BeaconDnsChoice choice);
 
 size_t beacon_download_count(BeaconBrowser *browser);
 uint64_t beacon_download_at(BeaconBrowser *browser, size_t index);

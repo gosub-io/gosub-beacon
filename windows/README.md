@@ -25,7 +25,7 @@ Working:
 - downloads: save dialog, progress, open when finished
 - the About dialog, sharing the macOS shell's artwork and credits crossfade
 
-This shell binds 143 of the C ABI's 190 functions. Not yet bound: the form-control picker
+This shell binds 150 of the C ABI's 197 functions. Not yet bound: the form-control picker
 (`beacon_picker_*`, so date, time and color inputs open nothing), the network panel's
 per-request detail (cache, auth, upgrades, request changes, retries, preflights, TLS, and
 the failure fix and spec links), `beacon_question_*`, `beacon_clear_history`,
@@ -89,6 +89,11 @@ The `dns.*` settings the chosen DNS mode does not use are greyed out, with the r
 wrong with a value is shown while it is typed. With DoH or DoT chosen, `dns.mode` offers DNS
 providers; picking one fills in its server and addresses. The rules and the list of providers
 come over the ABI.
+
+### The DNS question
+
+With `dns.remote.fallback` set to `ask`, a strip above the page asks whether the system's DNS
+may look names up while the DoH or DoT server cannot be used. The texts come over the ABI.
 
 ### Downloads
 
@@ -189,6 +194,7 @@ windows/
     HistoryWindow.cs           visited pages with live search
     DeveloperPanel.cs          the Engine Room: network, console and timing
     SettingsWindow.cs          the engine's settings store, typed per row
+    DnsQuestionBar.cs          asks whether the system's DNS may look names up
     DownloadsWindow.cs         progress, and open when finished
     AboutWindow.cs             the artwork, and the credits crossfade
     BuildInfo.cs               version and product name ("Gosub Beacon Preview")
@@ -197,7 +203,7 @@ windows/
     App.xaml[.cs]              startup and the "beacon.dll is missing" message
 ```
 
-The C ABI has 190 functions and this shell binds 143 of them; see the list near the top for
+The C ABI has 197 functions and this shell binds 150 of them; see the list near the top for
 what is still missing.
 
 ### Rules from `beacon.h` that this shell must keep
