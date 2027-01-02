@@ -127,6 +127,10 @@ pub enum BeaconEvent {
     /// A download's row changed (progress, finished or failed).
     DownloadChanged(u64),
 
+    /// The question about the system's DNS appeared, was replaced or went; read it off
+    /// [`crate::beacon::Beacon::dns_question`].
+    DnsQuestionChanged,
+
     /// Something worth showing in the log pane.
     Log(String),
 }

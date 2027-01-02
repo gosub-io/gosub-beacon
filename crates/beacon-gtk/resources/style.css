@@ -197,6 +197,19 @@ box.bookmarks-bar button:hover {
     background: alpha(@theme_fg_color, 0.07);
 }
 
+/* ── DNS question ────────────────────────────────────────────────────────── */
+
+box.dns-question {
+    padding: 8px 12px;
+    background: alpha(@theme_fg_color, 0.04);
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.15);
+}
+/* The server's certificate was rejected. */
+box.dns-question.warning {
+    background: alpha(@warning_color, 0.18);
+    border-bottom-color: @warning_color;
+}
+
 /* ── Content ─────────────────────────────────────────────────────────────── */
 
 /* gosub://config: about:config-style key/value table with a detail panel. */

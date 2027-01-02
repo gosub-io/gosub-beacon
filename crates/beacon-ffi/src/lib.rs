@@ -2252,7 +2252,9 @@ pub unsafe extern "C" fn beacon_poll_events(browser: *mut BeaconBrowser, out: *m
             Outgoing::ClipboardWrite(tab_id, text) => (BeaconEventKind::ClipboardWrite, Some(tab_id), Some(text), 0.0),
             Outgoing::PasteRequested(tab_id) => (BeaconEventKind::PasteRequested, Some(tab_id), None, 0.0),
             Outgoing::Core(event) => match event {
-                BeaconEvent::Redraw => (BeaconEventKind::Redraw, None, None, 0.0),
+                // The DNS question is never asked here: this layer does not turn it on, as the
+                // ABI has no way to show it.
+                BeaconEvent::Redraw | BeaconEvent::DnsQuestionChanged => (BeaconEventKind::Redraw, None, None, 0.0),
                 BeaconEvent::TabsChanged => (BeaconEventKind::TabsChanged, None, None, 0.0),
                 BeaconEvent::ActiveTabChanged(t) => (BeaconEventKind::ActiveTabChanged, Some(t), None, 0.0),
                 BeaconEvent::TitleChanged(t, title) => (BeaconEventKind::TitleChanged, Some(t), Some(title), 0.0),

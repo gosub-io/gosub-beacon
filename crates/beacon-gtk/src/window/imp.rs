@@ -226,6 +226,25 @@ pub struct BrowserWindow {
     pub bookmark_icon: TemplateChild<Image>,
     #[template_child]
     pub bookmarks_bar: TemplateChild<gtk4::Box>,
+    /// The question before a name goes to the system's DNS, above the page while one is out.
+    #[template_child]
+    pub dns_question: TemplateChild<gtk4::Box>,
+    #[template_child]
+    pub dns_question_icon: TemplateChild<Image>,
+    #[template_child]
+    pub dns_question_heading: TemplateChild<gtk4::Label>,
+    #[template_child]
+    pub dns_question_text: TemplateChild<gtk4::Label>,
+    #[template_child]
+    pub dns_question_close: TemplateChild<Button>,
+    #[template_child]
+    pub dns_question_deny: TemplateChild<Button>,
+    #[template_child]
+    pub dns_question_name: TemplateChild<Button>,
+    #[template_child]
+    pub dns_question_all: TemplateChild<Button>,
+    /// Asks the engine whether that question is still out, while it shows.
+    dns_question_check: RefCell<Option<glib::SourceId>>,
     /// Dark-mode toggle. Held so its state can track `gtk-application-prefer-dark-theme`,
     /// which the desktop's colour-scheme also writes (see `crate::theme`).
     #[template_child]
@@ -399,6 +418,15 @@ impl Default for BrowserWindow {
             btn_bookmark: TemplateChild::default(),
             bookmark_icon: TemplateChild::default(),
             bookmarks_bar: TemplateChild::default(),
+            dns_question: TemplateChild::default(),
+            dns_question_icon: TemplateChild::default(),
+            dns_question_heading: TemplateChild::default(),
+            dns_question_text: TemplateChild::default(),
+            dns_question_close: TemplateChild::default(),
+            dns_question_deny: TemplateChild::default(),
+            dns_question_name: TemplateChild::default(),
+            dns_question_all: TemplateChild::default(),
+            dns_question_check: RefCell::new(None),
             btn_darkmode: TemplateChild::default(),
 
             tab_manager: tab_manager.clone(),
@@ -491,6 +519,7 @@ impl ObjectImpl for BrowserWindow {
         self.setup_panes();
         self.setup_downloads_popover();
         self.setup_bookmark_button();
+        self.setup_dns_question();
         self.setup_throbber();
         self.setup_devtools();
         self.setup_url_completion();
@@ -3454,6 +3483,79 @@ impl BrowserWindow {
         dialog.present();
     }
 
+    fn setup_dns_question(&self) {
+        use beacon_core::dns_question::{Choice, ALLOW_ALL, ALLOW_NAME, CLOSE, DENY};
+        self.dns_question_close.set_tooltip_text(Some(CLOSE));
+        self.dns_question_deny.set_label(DENY);
+        self.dns_question_name.set_label(ALLOW_NAME);
+        self.dns_question_all.set_label(ALLOW_ALL);
+        for (button, choice) in [
+            (&self.dns_question_close, Choice::Close),
+            (&self.dns_question_deny, Choice::Deny),
+            (&self.dns_question_name, Choice::AllowName),
+            (&self.dns_question_all, Choice::AllowAll),
+        ] {
+            let weak = self.obj().downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.imp().answer_dns_question(choice);
+                }
+            });
+        }
+    }
+
+    /// Draw the question the browser has out, or take the strip away when it has none.
+    fn show_dns_question(&self) {
+        let words = self.beacon.borrow().dns_question().map(beacon_core::dns_question::words);
+        let Some(words) = words else {
+            self.dns_question.set_visible(false);
+            if let Some(check) = self.dns_question_check.take() {
+                check.remove();
+            }
+            return;
+        };
+        self.dns_question_heading.set_text(&words.heading);
+        self.dns_question_text.set_text(&words.text);
+        self.dns_question_icon.set_visible(words.warning);
+        if words.warning {
+            self.dns_question.add_css_class("warning");
+        } else {
+            self.dns_question.remove_css_class("warning");
+        }
+        self.dns_question.set_visible(true);
+        if self.dns_question_check.borrow().is_none() {
+            let weak = self.obj().downgrade();
+            let check = glib::timeout_add_local(beacon_core::dns_question::CHECK_EVERY, move || {
+                let Some(window) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                window.imp().sync_dns_question();
+                glib::ControlFlow::Continue
+            });
+            self.dns_question_check.replace(Some(check));
+        }
+    }
+
+    /// Ask the engine which question is out, and show that.
+    fn sync_dns_question(&self) {
+        let Some(out) = self.engine.borrow().as_ref().map(|engine| engine.dns_question()) else {
+            return;
+        };
+        let events = self.beacon.borrow_mut().sync_dns_question(out);
+        for event in events {
+            self.apply_beacon_event(event);
+        }
+    }
+
+    fn answer_dns_question(&self, choice: beacon_core::dns_question::Choice) {
+        let answer = self.beacon.borrow_mut().answer_dns_question(choice);
+        let Some((token, answer)) = answer else { return };
+        if let Some(engine) = self.engine.borrow().as_ref() {
+            engine.answer_dns_question(runtime(), token, answer);
+        }
+        self.show_dns_question();
+    }
+
     /// Whether `tab_id` shows the error page (see `GosubTab::showing_error`).
     fn tab_shows_error(&self, tab_id: TabId) -> bool {
         let manager = self.tab_manager.lock().unwrap();
@@ -5854,6 +5956,8 @@ impl BrowserWindow {
             }
         };
 
+        engine.enable_dns_question(runtime());
+
         let redraw_rx = engine.take_redraw_rx();
         let event_rx = engine.take_event_rx();
         let resource_rx = engine.take_resource_rx();
@@ -5913,7 +6017,12 @@ impl BrowserWindow {
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        // What was missed may have been the DNS question, which stays out.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if let Some(win) = weak.upgrade() {
+                                win.imp().sync_dns_question();
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -6102,6 +6211,7 @@ impl BrowserWindow {
                 height,
                 message,
             } => self.show_invalid(tab_id, (x, y, width, height), &message),
+            BeaconEvent::DnsQuestionChanged => self.show_dns_question(),
             BeaconEvent::Log(message) => self.log(&message),
         }
     }

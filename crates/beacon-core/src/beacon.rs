@@ -11,10 +11,15 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use gosub_engine::events::{CursorShape, EngineEvent, NavigationEvent, PickerKind as EnginePickerKind, TabCommand as EngineTabCommand};
+use gosub_engine::events::{
+    CursorShape, DnsFallbackAnswer, DnsFallbackQuestion, EngineEvent, NavigationEvent, PickerKind as EnginePickerKind, SecurityOutcome,
+    TabCommand as EngineTabCommand,
+};
 
 use crate::command::BeaconCommand;
+use crate::dns_question::{Choice, DnsQuestion};
 use crate::download::{DownloadState, Downloads};
 use crate::event::{BeaconEvent, Cursor, PickerKind};
 use crate::platform::Platform;
@@ -35,6 +40,7 @@ pub struct Beacon {
     /// Engine tab id → our tab id, for routing engine events.
     engine_tabs: HashMap<EngineTabId, TabId>,
     downloads: Downloads,
+    dns_question: DnsQuestion,
     mru: MruList,
     closed: ClosedTabs,
     /// Talking to the engine is async, so applying a command needs somewhere to run the
@@ -51,6 +57,7 @@ impl Beacon {
             tabs,
             engine_tabs: HashMap::new(),
             downloads: Downloads::new(),
+            dns_question: DnsQuestion::default(),
             mru: MruList::new(),
             closed: ClosedTabs::new(),
             rt,
@@ -170,6 +177,25 @@ impl Beacon {
 
     pub fn downloads_mut(&mut self) -> &mut Downloads {
         &mut self.downloads
+    }
+
+    /// The question about the system's DNS to show the user, if one is out.
+    pub fn dns_question(&self) -> Option<&DnsFallbackQuestion> {
+        self.dns_question.get()
+    }
+
+    /// Bring the question in step with the one the engine has out
+    /// (`BrowserEngine::dns_question`). The engine does not say that it no longer needs an
+    /// answer, so a frontend calls this at least every [`crate::dns_question::CHECK_EVERY`]
+    /// while it shows one, and after it missed engine events.
+    pub fn sync_dns_question(&mut self, out: Option<DnsFallbackQuestion>) -> Vec<BeaconEvent> {
+        dns_question_changed(self.dns_question.sync(out, Instant::now()))
+    }
+
+    /// The user answered the question: what goes to `BrowserEngine::answer_dns_question`.
+    /// `None` when nothing was out, or the question stays (see [`crate::dns_question`]).
+    pub fn answer_dns_question(&mut self, choice: Choice) -> Option<(u64, DnsFallbackAnswer)> {
+        self.dns_question.answer(choice, Instant::now())
     }
 
     pub fn mru(&self) -> &MruList {
@@ -419,6 +445,8 @@ impl Beacon {
                 ]
             }
 
+            EngineEvent::DnsFallbackAsked(question) => dns_question_changed(self.dns_question.ask(question, Instant::now())),
+
             _ => Vec::new(),
         }
     }
@@ -436,7 +464,7 @@ impl Beacon {
                 // Leaving for another address leaves the error page behind. The error
                 // page itself arrives as a load of the failed address (the shell's
                 // `LoadHtml` at that base URL), and a reload of it keeps the address
-                // too; those stay flagged until a different page is on its way.
+                // too; `Finished` tells those apart.
                 self.with_tab(our_id, |tab| {
                     tab.set_loading(true);
                     tab.set_navigation(nav_id);
@@ -603,6 +631,15 @@ impl Beacon {
                     // favicon arrives as its own event.
                     tab.set_title(url.as_str());
                     tab.forget_favicon_before_load();
+                    // For the shell's error page the engine keeps the failure as the tab's
+                    // security state. A typed address that is no URL had no load to fail.
+                    let loaded = tab
+                        .tab_handle()
+                        .and_then(|handle| handle.security())
+                        .is_some_and(|security| security.outcome == SecurityOutcome::Loaded);
+                    if loaded && tab.typed_address().is_none() {
+                        tab.set_showing_error(false);
+                    }
                 });
                 let mut out = Vec::new();
                 if is_active {
@@ -636,6 +673,14 @@ impl Beacon {
             apply(&mut tab);
             manager.update_tab(tab_id, &tab);
         }
+    }
+}
+
+fn dns_question_changed(changed: bool) -> Vec<BeaconEvent> {
+    if changed {
+        vec![BeaconEvent::DnsQuestionChanged]
+    } else {
+        Vec::new()
     }
 }
 
@@ -1217,5 +1262,130 @@ mod tests {
         let out = beacon.apply(BeaconCommand::OpenDownload(404));
         assert!(matches!(out.as_slice(), [BeaconEvent::Log(_)]), "got {out:?}");
         assert!(platform.opened.borrow().is_empty());
+    }
+
+    /// Space starts the game on the error page only. A page that loads at the address that
+    /// failed is not it, whether the shell's page was shown in between or not: the engine drops
+    /// that page when it started the load again before the page came in.
+    #[test]
+    fn a_page_loaded_where_one_failed_is_not_the_error_page() {
+        use gosub_engine::cookies::DefaultCookieJar;
+        use gosub_engine::zone::ZoneServices;
+        use gosub_render_pipeline::render::{backends::null::NullBackend, DefaultCompositor};
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        // Hangs up until it is `up`.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let up = Arc::new(AtomicBool::new(false));
+        let answers = Arc::clone(&up);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0; 4096]);
+                if answers.load(Ordering::SeqCst) {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+                }
+            }
+        });
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut engine: gosub_engine::GosubEngine =
+                gosub_engine::GosubEngine::new(None, Arc::new(NullBackend::new()), Arc::new(DefaultCompositor::default()));
+            engine
+                .settings()
+                .set_transient("security.network_process", gosub_config::settings::Setting::Bool(false))
+                .unwrap();
+            let running = tokio::spawn(engine.start().unwrap());
+            let mut events = engine.subscribe_events();
+            let services = ZoneServices {
+                cookie_jar: Some(DefaultCookieJar::new().into()),
+                ..ZoneServices::default()
+            };
+            let mut zone = engine.zone_builder().services(services).create().unwrap();
+
+            for page_shown in [false, true] {
+                up.store(false, Ordering::SeqCst);
+                let (mut beacon, tab_id, _) = beacon_with_tab();
+                let handle = zone.tab_builder().create().await.unwrap();
+                beacon.bind_engine_tab(handle.tab_id, tab_id);
+                beacon.with_tab(tab_id, |tab| {
+                    tab.set_url(Url::parse(&url).unwrap());
+                    tab.set_tab_handle(handle.clone());
+                });
+                // Whether the tab shows the error page once the load ended, which has to fail or not.
+                // `HistoryChanged` comes right after `Finished`, and sets the tab's url.
+                let mut ended = async |beacon: &mut Beacon, fails: bool| loop {
+                    let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.unwrap().unwrap();
+                    let end = match &event {
+                        EngineEvent::Navigation {
+                            event: NavigationEvent::Failed { .. },
+                            ..
+                        } => Some(true),
+                        EngineEvent::Navigation {
+                            event: NavigationEvent::HistoryChanged { .. },
+                            ..
+                        } => Some(false),
+                        _ => None,
+                    };
+                    beacon.on_engine_event(event);
+                    if let Some(failed) = end {
+                        assert_eq!(failed, fails);
+                        return beacon.tabs().lock().unwrap().get_tab(tab_id).unwrap().showing_error();
+                    }
+                };
+
+                handle.send(EngineTabCommand::Navigate { url: url.clone() }).await.unwrap();
+                assert!(ended(&mut beacon, true).await);
+                let error_page = |base_url: &str| EngineTabCommand::LoadHtml {
+                    html: "could not load".into(),
+                    base_url: base_url.into(),
+                };
+                if page_shown {
+                    handle.send(error_page(&url)).await.unwrap();
+                    assert!(ended(&mut beacon, false).await, "the error page itself");
+                }
+                up.store(true, Ordering::SeqCst);
+                handle.send(EngineTabCommand::Navigate { url: url.clone() }).await.unwrap();
+                assert!(!ended(&mut beacon, false).await, "error page shown before: {page_shown}");
+
+                // The page for a typed address that is no URL: nothing failed in the engine.
+                beacon.with_tab(tab_id, |tab| {
+                    tab.set_url(Url::parse("about:blank").unwrap());
+                    tab.set_typed_address(Some("http://exa mple.com".into()));
+                    tab.set_showing_error(true);
+                });
+                handle.send(error_page("about:blank")).await.unwrap();
+                assert!(ended(&mut beacon, false).await, "typed address");
+            }
+            engine.close_zone(zone).await;
+            let _ = engine.shutdown().await;
+            running.abort();
+        });
+    }
+
+    #[test]
+    fn the_engines_dns_question_reaches_the_frontend() {
+        use crate::dns_question::question;
+        let (mut beacon, _, _) = beacon_with_tab();
+        let changed = vec![BeaconEvent::DnsQuestionChanged];
+        assert_eq!(
+            beacon.on_engine_event(EngineEvent::DnsFallbackAsked(question(1, "a.test"))),
+            changed
+        );
+        assert_eq!(beacon.dns_question(), Some(&question(1, "a.test")));
+        assert_eq!(beacon.on_engine_event(EngineEvent::DnsFallbackAsked(question(1, "a.test"))), vec![]);
+        assert_eq!(beacon.answer_dns_question(Choice::Close), Some((1, DnsFallbackAnswer::Deny)));
+        assert_eq!(beacon.dns_question(), None);
+
+        // A missed event is read back, and a question the engine dropped goes.
+        assert_eq!(beacon.sync_dns_question(Some(question(2, "b.test"))), changed);
+        assert_eq!(beacon.sync_dns_question(Some(question(2, "b.test"))), vec![]);
+        assert_eq!(beacon.sync_dns_question(None), changed);
+        assert_eq!(beacon.dns_question(), None);
     }
 }
